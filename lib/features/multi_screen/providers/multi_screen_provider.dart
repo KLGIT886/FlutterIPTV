@@ -540,6 +540,77 @@ class MultiScreenProvider extends ChangeNotifier {
       MpvTuner(player, logTag: 'MultiScreenProvider')
           .verifyFilterChainActive(label);
 
+  /// 读取 `video-frame-info/interlaced`，1080 源做有限次延迟重读。
+  ///
+  /// 该属性要等首帧解码后才生成，videoParams 首次回调常读回空串；直接按空值
+  /// 判定会退化成帧率兜底，把 1080p25 误判成 1080i。非 1080 源不重读，避免
+  /// 拖慢 4K/HLG 的色彩配置。
+  Future<String?> _readInterlaced(Player player, int height) async {
+    var value =
+        await _safeGetProperty(player, 'video-frame-info/interlaced', 'interlaced');
+    if (value != null && value.isNotEmpty) return value;
+    if (height != 1080) return value;
+    for (int i = 0; i < 2; i++) {
+      await Future.delayed(const Duration(milliseconds: 70));
+      value =
+          await _safeGetProperty(player, 'video-frame-info/interlaced', 'interlaced');
+      if (value != null && value.isNotEmpty) {
+        ServiceLocator.log.d(
+            'MultiScreenProvider: interlaced 延迟 ${(i + 1) * 70}ms 后读到 $value');
+        return value;
+      }
+    }
+    return value;
+  }
+
+  /// 取首个真实视频轨的编码名（跳过 media_kit 的 'auto'/'no' 伪轨）。
+  /// `video-codec` 属性在首次 videoParams 回调时可能仍为空串，用于回退。
+  String? _trackVideoCodec(Player player) {
+    for (final track in player.state.tracks.video) {
+      if (track.id == 'auto' || track.id == 'no') continue;
+      final codec = track.codec;
+      if (codec != null && codec.isNotEmpty) return codec.toLowerCase();
+    }
+    return null;
+  }
+
+  /// 在后台尝试一组滤镜并验证是否真正生效（不阻塞 videoParams 回调）。
+  ///
+  /// 旧实现在回调里 await 每次固定阻塞 350ms（最多 5 轮 × 2 个候选滤镜），
+  /// 期间后续配置全部延后。改为「设置后立即返回 + 后台验证」，回退前校验
+  /// 代际，避免把回退作用到已经切走的新频道上。
+  void _tryFiltersAsync(
+    Player player,
+    ScreenPlayerState screen, {
+    required List<String> filters,
+    required int attempts,
+    required String Function(String vf) successMessage,
+    required String failMessage,
+    required Future<void> Function() onAllFailed,
+  }) {
+    final generation = screen.deinterlaceGeneration;
+    unawaited(() async {
+      for (int attempt = 0; attempt < attempts; attempt++) {
+        if (generation != screen.deinterlaceGeneration) return;
+        if (attempt > 0) await Future.delayed(const Duration(milliseconds: 50));
+        for (final vf in filters) {
+          if (generation != screen.deinterlaceGeneration) return;
+          await _safeSetProperty(player, 'vf', '', 'clear_vf');
+          // 只有 setProperty 真正成功才验证；非法滤镜会直接抛异常，跳过即可。
+          if (!await _safeSetProperty(player, 'vf', vf, 'try_vf')) continue;
+          if (await _verifyFilterChainActive(player, 'vf=$vf')) {
+            if (generation != screen.deinterlaceGeneration) return;
+            ServiceLocator.log.i(successMessage(vf));
+            return;
+          }
+        }
+      }
+      if (generation != screen.deinterlaceGeneration) return;
+      ServiceLocator.log.i(failMessage);
+      await onAllFailed();
+    }());
+  }
+
   /// 返回用户配置的 hwdec 模式，考虑软解码设置（实现合并到 MpvTuner）。
   String _getConfiguredHwdecMode() => MpvTuner.configuredHwdecMode(
         software: _decodingMode == 'software',
@@ -626,8 +697,13 @@ class MultiScreenProvider extends ChangeNotifier {
         // 等待有效数据（w > 0 && h > 0），且防重入
         if (screen.deinterlaceConfigured || params.w == null || params.w! <= 0) return;
 
-        // 补读 video-frame-info/interlaced — VideoParams 不含此字段
-        final interlaced = await _safeGetProperty(player, 'video-frame-info/interlaced', 'interlaced');
+        // 先取尺寸：interlaced 的重读策略与高度相关
+        final h = params.h ?? 0;
+        final w = params.w ?? 0;
+
+        // 补读 video-frame-info/interlaced — VideoParams 不含此字段。
+        // 1080 源会做有限次延迟重读（见 _readInterlaced）。
+        final interlaced = await _readInterlaced(player, h);
         // 补读 estimated-vf-fps 辅助判定
         final vfFpsStr = await _safeGetProperty(player, 'estimated-vf-fps', 'vf-fps');
         final vfFps = double.tryParse(vfFpsStr ?? '') ?? 0;
@@ -656,12 +732,17 @@ class MultiScreenProvider extends ChangeNotifier {
         final sigPeak = await _safeGetProperty(player, 'video-params/sig-peak', 'sig-peak');
 
         // 读取 codec 用于预设规则。
-        // 注意：属性名是 video-codec，不是 video-params/codec —— 后者不存在，
-        // 实测恒为空串，导致下方「H.264 + 1920×1080」预设规则从未生效过。
-        final codec = await _safeGetProperty(player, 'video-codec', 'codec');
-
-        final h = params.h ?? 0;
-        final w = params.w ?? 0;
+        // 注意：属性名是 video-codec，不是 video-params/codec —— 后者不存在。
+        // 首次回调时该属性可能仍为空串，回退到轨道列表的 codec。
+        var codec = await _safeGetProperty(player, 'video-codec', 'codec');
+        if (codec == null || codec.isEmpty) {
+          final trackCodec = _trackVideoCodec(player);
+          if (trackCodec != null && trackCodec.isNotEmpty) {
+            codec = trackCodec;
+            ServiceLocator.log.d(
+                'MultiScreenProvider: video-codec 为空，回退轨道 codec=$codec');
+          }
+        }
 
         // 交错状态三态化。理由同 PlayerProvider：原 `interlaced != '0'` 在属性读取
         // 失败（null）时为真，未知状态被当成「非逐行」放行，逐行 1080p25 频道会被
@@ -670,8 +751,12 @@ class MultiScreenProvider extends ChangeNotifier {
         final bool interlacedKnown = interlaced == '1' || interlaced == '0';
 
         final ruleConfirmed = h == 1080 && interlaced == '1';
-        final ruleFpsGuess = h == 1080 && vfFps < 31 && !interlacedProgressive;
-        final ruleCodecPreset = codec == 'h264' && h == 1080 && w == 1920;
+        // 帧率兜底只在交错状态未知时使用，已知逐行源不因帧率 <31 被判成 1080i
+        final ruleFpsGuess =
+            h == 1080 && vfFps > 0 && vfFps < 31 && !interlacedKnown;
+        // h264 预设规则同样尊重已知逐行状态，避免覆盖 1080p25 H.264 源
+        final ruleCodecPreset =
+            codec == 'h264' && h == 1080 && w == 1920 && !interlacedProgressive;
         final is1080i = ruleConfirmed || ruleFpsGuess || ruleCodecPreset;
         final judgeBasis = ruleConfirmed
             ? 'interlaced标记'
@@ -764,17 +849,20 @@ class MultiScreenProvider extends ChangeNotifier {
                   'MultiScreenProvider: 1080i: auto-safe 流 d3d11vpp 关闭，使用 deinterlace=yes');
             } else {
               final vfStr = 'd3d11vpp=mode=$_d3d11vppMode:deint=yes:interlaced-only=yes';
-              await _safeSetProperty(player, 'vf', vfStr, 'vf_d3d11vpp');
-              final ok = await _verifyFilterChainActive(player, 'vf=$vfStr');
-              if (ok) {
-                ServiceLocator.log.i(
-                    'MultiScreenProvider: 1080i: auto-safe 流使用 d3d11vpp ($_d3d11vppMode) 硬件去交错');
-              } else {
-                await _safeSetProperty(player, 'vf', '', 'clear_vf');
-                await _safeSetProperty(player, 'deinterlace', 'yes', 'deinterlace');
-                ServiceLocator.log.i(
-                    'MultiScreenProvider: 1080i: auto-safe 流 d3d11vpp 不可用，退回 deinterlace=yes');
-              }
+              _tryFiltersAsync(
+                player,
+                screen,
+                filters: [vfStr],
+                attempts: 1,
+                successMessage: (_) =>
+                    'MultiScreenProvider: 1080i: auto-safe 流使用 d3d11vpp ($_d3d11vppMode) 硬件去交错',
+                failMessage:
+                    'MultiScreenProvider: 1080i: auto-safe 流 d3d11vpp 不可用，退回 deinterlace=yes',
+                onAllFailed: () async {
+                  await _safeSetProperty(player, 'vf', '', 'clear_vf');
+                  await _safeSetProperty(player, 'deinterlace', 'yes', 'deinterlace');
+                },
+              );
             }
           } else if (isDirectFlow) {
             // —— 非 safe direct 流：deinterlace=yes 硬件去交错，零重建 ——
@@ -807,33 +895,25 @@ class MultiScreenProvider extends ChangeNotifier {
               'lavfi=[yadif=mode=1:parity=tff]',
             ];
 
-            String? workingFilter;
-            for (int retry = 0; retry < 5 && workingFilter == null; retry++) {
-              if (retry > 0) await Future.delayed(const Duration(milliseconds: 50));
-              for (final vf in filters) {
+            // 设置后立即返回，验证/重试/回退全部放到后台（见 _tryFiltersAsync），
+            // 不再让 350ms×5 轮的同步等待阻塞 videoParams 回调。
+            _tryFiltersAsync(
+              player,
+              screen,
+              filters: filters,
+              attempts: 5,
+              successMessage: (vf) =>
+                  'MultiScreenProvider: 1080i: 软件滤镜 $vf 生效 (hwdec=$currentHwdec)',
+              failMessage:
+                  'MultiScreenProvider: 1080i: 软件滤镜不可用，退回硬件去交错 (deinterlace=yes)',
+              onAllFailed: () async {
+                // 软件滤镜全部不可用 → 回退到硬件去交错
                 await _safeSetProperty(player, 'vf', '', 'clear_vf');
-                // 只有 setProperty 真正成功才做日志/error 联动验证；
-                // 若 setProperty 直接抛异常（如非法滤镜 "Error parsing option"），
-                // 直接跳过该滤镜尝试，不进入验证窗口。
-                final setOk = await _safeSetProperty(player, 'vf', vf, 'try_vf');
-                if (!setOk) continue;
-                if (await _verifyFilterChainActive(player, 'vf=$vf')) {
-                  workingFilter = vf;
-                  ServiceLocator.log.i(
-                      'MultiScreenProvider: 1080i: 软件滤镜 $vf 生效 (hwdec=$currentHwdec)');
-                  break;
-                }
-              }
-            }
-
-            if (workingFilter == null) {
-              // 软件滤镜全部不可用 → 回退到硬件去交错
-              await _safeSetProperty(player, 'vf', '', 'clear_vf');
-              await _safeSetProperty(player, 'hwdec', _getConfiguredHwdecMode(), 'hwdec');
-              await _safeSetProperty(player, 'deinterlace', 'yes', 'deinterlace');
-              ServiceLocator.log.i(
-                  'MultiScreenProvider: 1080i: 软件滤镜不可用，退回硬件去交错 (deinterlace=yes)');
-            }
+                await _safeSetProperty(
+                    player, 'hwdec', _getConfiguredHwdecMode(), 'hwdec');
+                await _safeSetProperty(player, 'deinterlace', 'yes', 'deinterlace');
+              },
+            );
           }
           // 其它未知配置：不干预，保持现状（用户配置指定）
         } else {

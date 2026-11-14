@@ -129,7 +129,12 @@ class MpvTuner {
   ///
   /// mpv 设置 `vf`/`deinterlace` 后异步重建滤镜链，失败时可能只通过 log 流或
   /// 只通过 error 流抛出错误信号，故两者同时监听；均无失败信号则视为生效。
+  ///
+  /// 注意：本方法自带固定 350ms 观察窗口，**不要**在 videoParams 回调里同步
+  /// await（会阻塞后续配置）；调用方应设置滤镜后立即返回，在后台任务里验证。
   Future<bool> verifyFilterChainActive(String label) async {
+    final p = player;
+    if (p == null) return true;
     final failureSignaled = Completer<bool>();
 
     void checkFailure(String msg) {
@@ -144,8 +149,8 @@ class MpvTuner {
       }
     }
 
-    final logSub = player!.stream.log.listen((log) => checkFailure(log.text));
-    final errSub = player!.stream.error.listen((err) {
+    final logSub = p.stream.log.listen((log) => checkFailure(log.text));
+    final errSub = p.stream.error.listen((err) {
       if (err.isNotEmpty) checkFailure(err);
     });
     final failed = await failureSignaled.future.timeout(

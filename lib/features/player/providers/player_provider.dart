@@ -710,6 +710,88 @@ class PlayerProvider extends ChangeNotifier {
   Future<bool> _verifyFilterChainActive(String label) =>
       MpvTuner(player, logTag: 'PlayerProvider').verifyFilterChainActive(label);
 
+  /// 读取 `video-frame-info/interlaced`，1080 源做有限次延迟重读。
+  ///
+  /// 该属性要等首帧真正解码后才生成，而 videoParams 首次回调只保证宽高已知，
+  /// 实测组播 1080i 源首次读回的是空串 —— 旧实现直接以空值判定，只能走帧率
+  /// 兜底，1080p25 的逐行频道也会被误判成 1080i 并强制去交错（运动画面被
+  /// bwdif 抹糊）。这里在 1080 高度下最多重读 2 次（每次间隔 70ms），拿到确定
+  /// 值即返回；非 1080 源不重读，避免拖慢 4K/HLG 的色彩配置。
+  Future<String?> _readInterlaced(int height) async {
+    var value = await _safeGetProperty('video-frame-info/interlaced', 'interlaced');
+    if (value != null && value.isNotEmpty) return value;
+    if (height != 1080) return value;
+    for (int i = 0; i < 2; i++) {
+      await Future.delayed(const Duration(milliseconds: 70));
+      value = await _safeGetProperty('video-frame-info/interlaced', 'interlaced');
+      if (value != null && value.isNotEmpty) {
+        ServiceLocator.log.d(
+            'interlaced 延迟 ${(i + 1) * 70}ms 后读到 $value',
+            tag: 'PlayerProvider');
+        return value;
+      }
+    }
+    return value;
+  }
+
+  /// 取首个真实视频轨的编码名。
+  ///
+  /// media_kit 的 Tracks 默认包含 'auto'/'no' 两条伪轨，必须跳过。
+  /// 部分流在 videoParams 首次回调时 `video-codec` 属性仍为空串（实测组播
+  /// H.264 源如此），此时用轨道信息回退，否则「H.264 + 1920×1080」预设规则
+  /// 失效，判定只能依赖帧率兜底。
+  String? _trackVideoCodec() {
+    final tracks = _mediaKitPlayer?.state.tracks.video;
+    if (tracks == null) return null;
+    for (final track in tracks) {
+      if (track.id == 'auto' || track.id == 'no') continue;
+      final codec = track.codec;
+      if (codec != null && codec.isNotEmpty) return codec.toLowerCase();
+    }
+    return null;
+  }
+
+  /// 在后台尝试一组滤镜并验证是否真正生效（不阻塞 videoParams 回调）。
+  ///
+  /// 旧实现在回调里 `await _verifyFilterChainActive()`，每次尝试固定阻塞
+  /// 350ms；copy 流最多 5 轮 × 2 个候选滤镜，最坏会占住回调数秒，期间后续
+  /// 配置全部延后。改为「设置后立即返回 + 后台验证」：失败才回退，回退前
+  /// 校验代际，确保不会把回退作用到已经切走的新频道上。
+  ///
+  /// [attempts] 为整体重试轮数；auto-safe 的 d3d11vpp 只需 1 轮，软件滤镜
+  /// 需要多轮以覆盖 mpv 滤镜链初始化时机不稳定的情况。
+  void _tryFiltersAsync({
+    required List<String> filters,
+    required int attempts,
+    required String Function(String vf) successMessage,
+    required String failMessage,
+    required Future<void> Function() onAllFailed,
+  }) {
+    final generation = _deinterlaceGeneration;
+    unawaited(() async {
+      for (int attempt = 0; attempt < attempts; attempt++) {
+        if (generation != _deinterlaceGeneration) return;
+        if (attempt > 0) await Future.delayed(const Duration(milliseconds: 50));
+        for (final vf in filters) {
+          if (generation != _deinterlaceGeneration) return;
+          await _safeSetProperty('vf', '', 'clear_vf');
+          // 只有 setProperty 真正成功才做日志/error 联动验证；
+          // 若 setProperty 直接抛异常（如非法滤镜 "Error parsing option"），
+          // 直接跳过该滤镜尝试，不进入验证窗口。
+          if (!await _safeSetProperty('vf', vf, 'try_vf')) continue;
+          if (await _verifyFilterChainActive('vf=$vf')) {
+            if (generation != _deinterlaceGeneration) return;
+            ServiceLocator.log.i(successMessage(vf), tag: 'PlayerProvider');
+            return;
+          }
+        }
+      }
+      if (generation != _deinterlaceGeneration) return;
+      ServiceLocator.log.i(failMessage, tag: 'PlayerProvider');
+      await onAllFailed();
+    }());
+  }
+
   /// 返回用户配置的 hwdec 模式，考虑软解码设置（实现合并到 MpvTuner）。
   String _getConfiguredHwdecMode() => MpvTuner.configuredHwdecMode(
         software: _isSoftwareDecoding,
@@ -810,8 +892,13 @@ class PlayerProvider extends ChangeNotifier {
         // 等待有效数据（w > 0 && h > 0），且防重入
         if (_deinterlaceConfiguredForCurrentStream || params.w == null || params.w! <= 0) return;
 
-        // 补读 video-frame-info/interlaced — VideoParams 不含此字段
-        final interlaced = await _safeGetProperty('video-frame-info/interlaced', 'interlaced');
+        // 先取尺寸：interlaced 的重读策略与高度相关
+        final h = params.h ?? 0;
+        final w = params.w ?? 0;
+
+        // 补读 video-frame-info/interlaced — VideoParams 不含此字段。
+        // 该属性要等首帧解码后才存在，1080 源会做有限次延迟重读（见 _readInterlaced）。
+        final interlaced = await _readInterlaced(h);
         // 补读 estimated-vf-fps 辅助判定
         final vfFpsStr = await _safeGetProperty('estimated-vf-fps', 'vf-fps');
         final vfFps = double.tryParse(vfFpsStr ?? '') ?? 0;
@@ -841,12 +928,19 @@ class PlayerProvider extends ChangeNotifier {
         final sigPeak = await _safeGetProperty('video-params/sig-peak', 'sig-peak');
 
         // 读取 codec 用于预设规则。
-        // 注意：属性名是 video-codec，不是 video-params/codec —— 后者不存在，
-        // 实测恒为空串，导致下方「H.264 + 1920×1080」预设规则从未生效过。
-        final codec = await _safeGetProperty('video-codec', 'codec');
-
-        final h = params.h ?? 0;
-        final w = params.w ?? 0;
+        // 注意：属性名是 video-codec，不是 video-params/codec —— 后者不存在。
+        // 实测组播源在 videoParams 首次回调时该属性仍为空串，此时回退到轨道
+        // 列表里的 codec，否则「H.264 + 1920×1080」预设规则永远不生效。
+        var codec = await _safeGetProperty('video-codec', 'codec');
+        if (codec == null || codec.isEmpty) {
+          final trackCodec = _trackVideoCodec();
+          if (trackCodec != null && trackCodec.isNotEmpty) {
+            codec = trackCodec;
+            ServiceLocator.log.d(
+                'video-codec 为空，回退轨道 codec=$codec',
+                tag: 'PlayerProvider');
+          }
+        }
 
         // 交错状态三态化。
         // 原实现用字符串比较 `interlaced == '1'` / `interlaced != '0'`：当该属性
@@ -860,8 +954,13 @@ class PlayerProvider extends ChangeNotifier {
         final bool interlacedKnown = interlaced == '1' || interlaced == '0';
 
         final ruleConfirmed = h == 1080 && interlaced == '1';
-        final ruleFpsGuess = h == 1080 && vfFps < 31 && !interlacedProgressive;
-        final ruleCodecPreset = codec == 'h264' && h == 1080 && w == 1920;
+        // 帧率兜底只在交错状态未知时使用：已明确读到 interlaced=0 的逐行源
+        // 不能因为帧率 <31 就被当成 1080i（`vfFps > 0` 排除帧率未就绪的情况）。
+        final ruleFpsGuess =
+            h == 1080 && vfFps > 0 && vfFps < 31 && !interlacedKnown;
+        // h264 预设规则同样尊重已知逐行状态，避免覆盖 1080p25 H.264 源
+        final ruleCodecPreset =
+            codec == 'h264' && h == 1080 && w == 1920 && !interlacedProgressive;
         final is1080i = ruleConfirmed || ruleFpsGuess || ruleCodecPreset;
         final judgeBasis = ruleConfirmed
             ? 'interlaced标记'
@@ -969,19 +1068,17 @@ class PlayerProvider extends ChangeNotifier {
                   tag: 'PlayerProvider');
             } else {
               final vfStr = 'd3d11vpp=mode=$_d3d11vppMode:deint=yes:interlaced-only=yes';
-              await _safeSetProperty('vf', vfStr, 'vf_d3d11vpp');
-              final ok = await _verifyFilterChainActive('vf=$vfStr');
-              if (ok) {
-                ServiceLocator.log.i(
+              _tryFiltersAsync(
+                filters: [vfStr],
+                attempts: 1,
+                successMessage: (_) =>
                     '1080i: auto-safe 流使用 d3d11vpp ($_d3d11vppMode) 硬件去交错',
-                    tag: 'PlayerProvider');
-              } else {
-                await _safeSetProperty('vf', '', 'clear_vf');
-                await _safeSetProperty('deinterlace', 'yes', 'deinterlace');
-                ServiceLocator.log.i(
-                    '1080i: auto-safe 流 d3d11vpp 不可用，退回 deinterlace=yes',
-                    tag: 'PlayerProvider');
-              }
+                failMessage: '1080i: auto-safe 流 d3d11vpp 不可用，退回 deinterlace=yes',
+                onAllFailed: () async {
+                  await _safeSetProperty('vf', '', 'clear_vf');
+                  await _safeSetProperty('deinterlace', 'yes', 'deinterlace');
+                },
+              );
             }
           } else if (isDirectFlow) {
             // —— 非 safe direct 流：deinterlace=yes 硬件去交错，零重建 ——
@@ -1016,36 +1113,22 @@ class PlayerProvider extends ChangeNotifier {
               'lavfi=[yadif=mode=1:parity=tff]',
             ];
 
-            String? workingFilter;
-            for (int retry = 0; retry < 5 && workingFilter == null; retry++) {
-              if (retry > 0) await Future.delayed(const Duration(milliseconds: 50));
-              for (final vf in filters) {
+            // 设置后立即返回，验证/重试/回退全部放到后台（见 _tryFiltersAsync），
+            // 不再让 350ms×5 轮的同步等待阻塞 videoParams 回调。
+            _tryFiltersAsync(
+              filters: filters,
+              attempts: 5,
+              successMessage: (vf) =>
+                  '1080i: 软件滤镜 $vf 生效 (hwdec=$currentHwdec)',
+              failMessage: '1080i: 软件滤镜不可用，退回硬件去交错 (deinterlace=yes)',
+              onAllFailed: () async {
+                // 软件滤镜全部不可用 → 回退到硬件去交错
                 await _safeSetProperty('vf', '', 'clear_vf');
-                // 只有 setProperty 真正成功才做日志/error 联动验证；
-                // 若 setProperty 直接抛异常（如非法滤镜 "Error parsing option"），
-                // 直接跳过该滤镜尝试，不进入验证窗口。
-                final setOk = await _safeSetProperty('vf', vf, 'try_vf');
-                if (!setOk) continue;
-                if (await _verifyFilterChainActive('vf=$vf')) {
-                  workingFilter = vf;
-                  ServiceLocator.log.i(
-                      '1080i: 软件滤镜 $vf 生效 (hwdec=$currentHwdec)',
-                      tag: 'PlayerProvider');
-                  break;
-                }
-              }
-            }
-
-            if (workingFilter == null) {
-              // 软件滤镜全部不可用 → 回退到硬件去交错
-              await _safeSetProperty('vf', '', 'clear_vf');
-              await _safeSetProperty('hwdec', _getConfiguredHwdecMode(), 'hwdec');
-              _appliedHwdec = _getConfiguredHwdecMode();
-              await _safeSetProperty('deinterlace', 'yes', 'deinterlace');
-              ServiceLocator.log.i(
-                  '1080i: 软件滤镜不可用，退回硬件去交错 (deinterlace=yes)',
-                  tag: 'PlayerProvider');
-            }
+                await _safeSetProperty('hwdec', _getConfiguredHwdecMode(), 'hwdec');
+                _appliedHwdec = _getConfiguredHwdecMode();
+                await _safeSetProperty('deinterlace', 'yes', 'deinterlace');
+              },
+            );
           }
           // 其它未知配置：不干预，保持现状（用户配置指定）
         } else {
@@ -1373,7 +1456,13 @@ class PlayerProvider extends ChangeNotifier {
         if (newWidth > 0 && newHeight > 0) {
           ServiceLocator.log.i('视频解码成功: ${newWidth}x$newHeight',
               tag: 'PlayerProvider');
-        } else if (_videoWidth > 0 && newWidth == 0) {
+        } else if (_state == PlayerState.playing &&
+            (_mediaKitPlayer?.state.playing ?? false) &&
+            _videoWidth > 0 &&
+            newWidth == 0) {
+          // 仅在「仍在正常播放、但宽度被清零」时才算解码失败。
+          // 停止/切台时 mpv 会先卸载视频链，宽度归零属于正常回落，旧实现
+          // 缺少播放状态前置，导致每次停播都刷一条误导性的「视频解码失败」。
           ServiceLocator.log.w('视频解码失败', tag: 'PlayerProvider');
         }
       }
