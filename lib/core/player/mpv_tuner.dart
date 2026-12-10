@@ -98,6 +98,7 @@ class MpvTuner {
           'cache=${isFcc ? "no" : "yes"}, '
           'demuxer-max-bytes=${isFcc ? "67108864" : bufferSize}, '
           'demuxer-max-back-bytes=${isFcc ? "0" : bufferSize}, '
+          'probe-info=${isFcc ? "nostreams" : "auto"}, '
           'probesize=默认(约495KB)',
           tag: logTag);
       await safeSetProperty('demuxer-lavf-o', lavfOpts, 'demuxer-lavf-o');
@@ -106,7 +107,8 @@ class MpvTuner {
           '缓冲配置: ${isFcc ? "FCC(禁用缓存)" : "普通流"}, '
           'cache=${isFcc ? "no" : "yes"}, '
           'demuxer-max-bytes=${isFcc ? "67108864" : bufferSize}, '
-          'demuxer-max-back-bytes=${isFcc ? "0" : bufferSize}',
+          'demuxer-max-back-bytes=${isFcc ? "0" : bufferSize}, '
+          'probe-info=${isFcc ? "nostreams" : "auto"}',
           tag: logTag);
     }
     // media_kit 默认 cache-on-disk=yes，本机建缓存文件会失败
@@ -121,11 +123,22 @@ class MpvTuner {
           'demuxer-max-bytes', '${64 * 1024 * 1024}', 'demuxer-max-bytes');
       await safeSetProperty(
           'demuxer-max-back-bytes', '0', 'demuxer-max-back-bytes');
+      // FCC 上游（如 rtp2httpd）缓存了各频道最近的关键帧，单播流的第一帧就是
+      // IDR，无需再让 libavformat 收集统计信息。而 mpegts 不在 mpv 的 skipinfo
+      // 白名单里（demux/demux_lavf.c 的 format_hack），默认必定调用
+      // avformat_find_stream_info()，实测 CCTV-1 要读 498KB(0.43s)、4K 要读
+      // 2.86MB(1.08s)，这段完全是白等。nostreams 只在「打开后检测不到任何流」
+      // 时才分析，正好跳过；失败由 safeSetProperty 兜底，不影响其它属性。
+      await safeSetProperty(
+          'demuxer-lavf-probe-info', 'nostreams', 'demuxer-lavf-probe-info');
     } else {
       await safeSetProperty(
           'demuxer-max-bytes', '$bufferSize', 'demuxer-max-bytes');
       await safeSetProperty(
           'demuxer-max-back-bytes', '$bufferSize', 'demuxer-max-back-bytes');
+      // 非 FCC 流没有「首帧即 IDR」的保证，恢复默认行为，避免兼容性回退。
+      await safeSetProperty(
+          'demuxer-lavf-probe-info', 'auto', 'demuxer-lavf-probe-info');
     }
   }
 
