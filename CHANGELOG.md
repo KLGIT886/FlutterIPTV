@@ -5,6 +5,32 @@ All notable changes to FlutterIPTV will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-10
+
+### Added
+- **自建媒体引擎**：`media_kit` / `media_kit_video` 切换至自建构建，由 Dart 构建钩子直接提供 libmpv（mpv `1eb941f`，含 AVS3 解码、去交错支持与 gpu-next D3D11 渲染路径），不再依赖 `media_kit_libs_*` 平台包。/ **Self-built media engine**: media_kit now uses a self-built branch whose Dart build hook ships libmpv (mpv `1eb941f`, with AVS3 decoding, deinterlacing and the gpu-next D3D11 render path) instead of the `media_kit_libs_*` platform packages.
+- **播放诊断日志**：新增 1080i 判定输入与依据（尺寸 / codec / 交错标记 / 帧率 / 场序 / 色彩）、HDR 判定结果与 hwdec「配置值 vs 实际值」留痕，便于回溯画面异常。/ **Playback diagnostics**: added 1080i decision inputs and basis (resolution, codec, interlaced flag, frame rate, field order, color space), HDR detection results, and configured-vs-actual hwdec logging.
+
+### Changed
+- **窗口管理迁移**：改用 `window_manager 0.7` 的原生 `Window` API，移除 `WindowListener` 混入；关闭窗口改为拦截关闭请求、先停止 DLNA 服务再放行。/ **Native window API**: migrated to `window_manager 0.7`'s `Window` API and dropped the `WindowListener` mixin; closing the window now cancels the request, stops the DLNA service, then closes.
+- **去交错配置不再阻塞**：滤镜链验证改为「设置后立即返回 + 后台验证」，并加入代际校验，失败回退不会作用到已切走的频道；单屏与分屏行为一致。/ **Non-blocking deinterlace setup**: filter-chain verification now returns immediately and validates in the background with generation checks, so fallbacks never affect an already-switched channel.
+- **依赖升级**：`file_picker 13.1.0`、`cupertino_icons 2.0.0`、`wakelock_plus 1.8.2`、`screen_retriever 0.4.0`、`window_manager 0.7.0`，并随 Flutter 3.50 / Dart 3.14 调整插件；`flutter pub upgrade` 升级 31 个依赖；移除未使用的 `video_player` 与 `media_kit_libs_*` 平台包。/ **Dependency upgrades**: bumped file_picker, cupertino_icons, wakelock_plus, screen_retriever and window_manager, adapted plugins for Flutter 3.50 / Dart 3.14, upgraded 31 packages and dropped the unused `video_player` and `media_kit_libs_*` packages.
+- **CI 构建环境**：Flutter `3.44.8` → `3.47.9`。/ **CI**: Flutter `3.44.8` → `3.47.9`.
+
+### Fixed
+- **1080p25 逐行源被误判为 1080i**：交错标记读取为空时不再当作「非逐行」放行，改为「已知交错 / 已知逐行 / 未知」三态判定；1080 源最多延迟重读 2 次交错标记；codec 改读 `video-codec` 并在为空时回退轨道信息，避免逐行频道被强制去交错导致运动画面发糊。/ **1080p25 misdetected as 1080i**: a missing `interlaced` value is no longer treated as "not progressive"; detection is now tri-state with limited delayed re-reads and a codec fallback to track info.
+- **停播时误报「视频解码失败」**：仅在实际仍在播放且宽度由非 0 变为 0 时才判定为解码失败。/ **Spurious decode-failure report**: only reported while playback is actually running and the width drops from non-zero to zero.
+- **切台残留上一频道画面**：新增切台过渡遮罩，当前流视频链就绪前用不透明黑底盖住纹理。/ **Stale frame on channel switch**: a transition mask covers the video layer until the new stream's video chain is ready.
+- **切台后黑屏（hwdec 泄漏）**：1080i 临时改写的 hwdec 会被下一路流继承，现记录实际写入值并在 `open()` 前按需归位。/ **Black screen after zapping (hwdec leak)**: hwdec values temporarily rewritten for 1080i no longer leak into the next stream.
+- **软解流起播后转圈**：AVS3 等无硬件解码器的流不再被重写 hwdec，避免触发解码器重建与缓冲重填。/ **Post-startup buffering on software-decoded streams**: streams without a hardware decoder no longer get hwdec rewritten, avoiding decoder rebuilds.
+- **快速来回切台回到需软解的频道仍黑屏**：记住「必须软解」的频道，再次进入时直接以软解重建，不再依赖被节流的错误回调。/ **Black screen when returning to a software-only channel**: such channels are remembered and reopen in software mode directly.
+- **1080i 软件去交错兜底从未生效**：`lavfi:yadif=...` 语法被 mpv 拒绝（option not found），改为 `lavfi=[yadif=...]`。/ **1080i software-deinterlace fallback never applied**: the invalid `lavfi:` syntax is replaced with `lavfi=[yadif=...]`.
+- **滤镜配置错误被当成播放故障**：动态改写 `vf` 失败不再触发整路重试或多屏换源，交由滤镜层重试与回退处理。/ **Filter config errors treated as playback failures**: `vf` misconfiguration no longer triggers full retries or source switching.
+- **日志整段重复**：`flush()` 改为先同步取走缓冲内容再写盘，消除并发刷新与同步写入重复落盘的竞态。/ **Duplicated log blocks**: `flush()` now detaches the buffer before awaiting the write.
+- **HUD 硬解标识误报**：不再把 auto-copy 的候选探测日志当成实际 hwdec，消除 `hevc-nvdec → d3d11va-copy` 的假切换显示。/ **Wrong hwdec indicator**: auto-copy candidate probing is no longer mistaken for the active hwdec.
+- **标题栏难以唤出**：顶部触发区 8 → 26 逻辑像素，避开 Windows 窗口缩放热区。/ **Hard-to-reveal title bar**: the top trigger area is widened past the Windows resize hot zone.
+- **FCC 组播探测期日志刷屏**：过滤 PPS/SPS 越界等探测期正常告警。/ **Log spam during FCC multicast probing**: filtered expected PPS/SPS out-of-range warnings.
+
 ## [1.6.4] - 2026-09-13
 
 ### Added
