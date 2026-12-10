@@ -505,8 +505,8 @@ packages:
     dependency: "direct main"
     description:
       path: media_kit
-      ref: d3ff8c79266463d4f437969d9198df57a8e9ce40
-      resolved-ref: d3ff8c79266463d4f437969d9198df57a8e9ce40
+      ref: acc022f46dbbe374beabbb1bb06f61102e4ea2ec
+      resolved-ref: acc022f46dbbe374beabbb1bb06f61102e4ea2ec
       url: "https://github.com/KLGIT886/media-kit.git"
     source: git
     version: "1.1.11"
@@ -514,8 +514,8 @@ packages:
     dependency: "direct main"
     description:
       path: media_kit_video
-      ref: d3ff8c79266463d4f437969d9198df57a8e9ce40
-      resolved-ref: d3ff8c79266463d4f437969d9198df57a8e9ce40
+      ref: acc022f46dbbe374beabbb1bb06f61102e4ea2ec
+      resolved-ref: acc022f46dbbe374beabbb1bb06f61102e4ea2ec
       url: "https://github.com/KLGIT886/media-kit.git"
     source: git
     version: "1.2.5"
