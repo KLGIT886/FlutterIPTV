@@ -109,6 +109,10 @@ jobs:
   build-android:
     name: Build Android
     runs-on: ubuntu-latest
+    # 签名 secrets（KEYSTORE_BASE64 等）未配置时 Android 打包会在签名阶段失败。
+    # 这里不阻塞发布：Windows 安装包照常产出，APK 则等 secrets 配好后自动恢复上传。
+    # 不采用 debug 签名兜底，避免把不可升级的 APK 发出去。
+    continue-on-error: true
     
     steps:
       - name: Checkout repository
@@ -172,6 +176,8 @@ jobs:
     name: Create Release
     needs: [build-windows, build-android]
     runs-on: ubuntu-latest
+    # Windows 成功即发布；Android 被 continue-on-error 放行时不参与判断
+    if: ${{ !cancelled() && needs.build-windows.result == 'success' }}
     permissions:
       contents: write
     
@@ -294,6 +300,8 @@ jobs:
           body_path: release_notes.md
           draft: false
           prerelease: false
+          # Android 未成功构建（如签名 secrets 缺失）时只上传已存在的资产
+          fail_on_unmatched_files: false
           files: |
             release-assets/staged/flutteriptv-Windows-x64-Setup.exe
             release-assets/staged/flutteriptv-Android-Mobile-arm64-v8a.apk
