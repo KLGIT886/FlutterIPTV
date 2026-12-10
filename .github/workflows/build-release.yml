@@ -26,6 +26,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+
+      # 新版 windows-2025 镜像不再自带 unzip，而 subosito/flutter-action 在
+      # 缓存未命中时用 unzip 解压 flutter_*_stable.zip（报 unzip: command not found）。
+      - name: Install unzip
+        run: choco install unzip --no-progress -y
+        shell: pwsh
       
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
