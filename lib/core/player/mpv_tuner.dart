@@ -109,6 +109,10 @@ class MpvTuner {
           'demuxer-max-back-bytes=${isFcc ? "0" : bufferSize}',
           tag: logTag);
     }
+    // media_kit 默认 cache-on-disk=yes，本机建缓存文件会失败
+    // （日志：cache path: '' -> '-' 紧跟 Failed to create file cache.），
+    // 每次开流都白刷一条 ERROR 再退回内存缓存。IPTV 直播/回看不需要磁盘缓存。
+    await safeSetProperty('cache-on-disk', 'no', 'cache-on-disk');
     await safeSetProperty('cache', isFcc ? 'no' : 'yes', 'cache');
     if (isFcc) {
       // 64MB：为高码率 FCC 流（CCTV 8K ≈ 100Mbps）预留足够 demuxer 队列，

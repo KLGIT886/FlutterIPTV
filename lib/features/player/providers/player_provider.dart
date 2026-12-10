@@ -839,6 +839,15 @@ class PlayerProvider extends ChangeNotifier {
     await _safeSetProperty('video-sync', 'display-resample', 'video-sync');
     await _safeSetProperty('framedrop', 'vo', 'framedrop');
 
+    // 画质开关：media_kit 为省性能把 dither 显式设为 no（real.dart 初始属性表），
+    // 而 gpu-next 内部固定走 16F fbo，最终转 BGRA8 纹理时不再抖动，暗场/天空
+    // 渐变会出现 banding。dither 是 choice 类型（fruit|ordered|error-diffusion|
+    // no），写 yes 会被判非法值，故显式用上游默认的 fruit。
+    await _safeSetProperty('dither', 'fruit', 'dither');
+    // deband 上游默认即为开启，显式写入以防 media_kit 后续版本改默认值；
+    // IPTV 低码率源的色带靠它平滑，gpu-next 下开销可忽略。
+    await _safeSetProperty('deband', 'yes', 'deband');
+
     // 允许 RTSP 协议：media_kit 默认 protocol-whitelist 不含 rtsp，
     // 会导致 avformat_open_input() 失败并报 "Protocol 'rtsp' not on whitelist"
     // 覆盖为包含 rtsp（及底层 udp/rtp/tcp）的安全白名单
@@ -950,10 +959,17 @@ class PlayerProvider extends ChangeNotifier {
         // 这里显式区分「已知交错 / 已知逐行 / 未知」，并记录是哪条规则决定的。
         // 未知时仍按交错假设处理（宁多勿漏，避免真交错源漏去交错），但不会再
         // 把「未知」伪装成已知。
-        final bool interlacedProgressive = interlaced == '0';
-        final bool interlacedKnown = interlaced == '1' || interlaced == '0';
+        //
+        // 值格式：video-frame-info/interlaced 是 flag 属性，mpv 返回的字符串是
+        // "yes"/"no"（实测日志：interlaced=yes / interlaced=no），不是 "1"/"0"。
+        // 早先只比较 "1"/"0"，导致三态判定永远落入「未知」：真交错源靠帧率兜底
+        // 碰对，而 1080p25 逐行 H.264 源会被误判成 1080i 并强制 bwdif 抹糊。
+        // 两种写法同时兼容，避免固件/上游格式差异。
+        final bool interlacedFlag = interlaced == '1' || interlaced == 'yes';
+        final bool interlacedProgressive = interlaced == '0' || interlaced == 'no';
+        final bool interlacedKnown = interlacedFlag || interlacedProgressive;
 
-        final ruleConfirmed = h == 1080 && interlaced == '1';
+        final ruleConfirmed = h == 1080 && interlacedFlag;
         // 帧率兜底只在交错状态未知时使用：已明确读到 interlaced=0 的逐行源
         // 不能因为帧率 <31 就被当成 1080i（`vfFps > 0` 排除帧率未就绪的情况）。
         final ruleFpsGuess =
@@ -1018,7 +1034,10 @@ class PlayerProvider extends ChangeNotifier {
             // PQ/HDR10 源：主动色调映射到 SDR
             await _safeSetProperty('target-prim', 'bt.709', 'target-prim');
             await _safeSetProperty('target-trc', 'bt.1886', 'target-trc');
-            await _safeSetProperty('tone-mapping', 'bt.2390', 'tone-mapping');
+            // tone-mapping=auto 在 gpu-next 下落为 spline（libplacebo 原生曲线），
+            // 显式 bt.2390 是 vo_gpu 时代的默认值；这里跟随渲染器自动选择，
+            // 与 HLG/SDR 分支保持一致（gpu-next 专属曲线，vo_gpu 回退时为 bt.2390）。
+            await _safeSetProperty('tone-mapping', 'auto', 'tone-mapping');
             await _safeSetProperty('tone-mapping-param', 'default', 'tone-mapping-param');
             await _safeSetProperty('hdr-compute-peak', 'yes', 'hdr-compute-peak');
             await _safeSetProperty('target-peak', '100', 'target-peak');
