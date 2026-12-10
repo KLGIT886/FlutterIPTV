@@ -19,12 +19,12 @@ dependencies:
   media_kit:
     git:
       url: https://github.com/KLGIT886/media-kit.git
-      ref: e19ff6da5b4fc8e10aecd43d25e3d3767130f9a2
+      ref: b38e9ce7c634aca23842e5b2279c4bb0ee74b7b0
       path: ./media_kit
   media_kit_video:
     git:
       url: https://github.com/KLGIT886/media-kit.git
-      ref: e19ff6da5b4fc8e10aecd43d25e3d3767130f9a2
+      ref: b38e9ce7c634aca23842e5b2279c4bb0ee74b7b0
       path: ./media_kit_video
   
   # Local Storage
