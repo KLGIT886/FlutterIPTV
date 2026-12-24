@@ -43,6 +43,7 @@ class ChannelCard extends StatefulWidget {
   final bool autofocus;
   final FocusNode? focusNode;
   final double fontScale; // 节目名称/EPG字体缩放系数，仅影响文本部分
+  final bool showGuideShortcut; // 非菜单平台（TV）是否显示节目单快捷按钮
 
   const ChannelCard({
     super.key,
@@ -66,6 +67,7 @@ class ChannelCard extends StatefulWidget {
     this.autofocus = false,
     this.focusNode,
     this.fontScale = 1.0,
+    this.showGuideShortcut = false,
   });
 
   @override
@@ -88,6 +90,13 @@ class _ChannelCardState extends State<ChannelCard> {
     
     final isTV = PlatformDetector.isTV;
     final isMobile = PlatformDetector.isMobile;
+    final channel = widget.channel;
+    // 桌面与手机把「节目时间线」放进卡片菜单（长按/右键），TV 走自己的长按菜单。
+    final guideInMenu = !isTV && (isMobile || PlatformDetector.isWindows);
+    final onOptions = widget.onLongPress ??
+        (guideInMenu && channel != null
+            ? () => _showGuideMenu(channel)
+            : null);
 
     return TVFocusable(
       autofocus: widget.autofocus,
@@ -132,7 +141,10 @@ class _ChannelCardState extends State<ChannelCard> {
         );
       },
       child: GestureDetector(
-        onLongPress: isTV ? () => _showTVMenu(context) : widget.onLongPress,
+        onLongPress: isTV ? () => _showTVMenu(context) : onOptions,
+        // Windows 上鼠标右键同样打开卡片菜单
+        onSecondaryTap:
+            !isTV && PlatformDetector.isWindows ? onOptions : null,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -234,6 +246,29 @@ class _ChannelCardState extends State<ChannelCard> {
                         top: 6,
                         right: 6,
                         child: Icon(Icons.favorite, color: AppTheme.getPrimaryColor(context), size: 16),
+                      ),
+                    // 非菜单平台（如 TV）可选的节目单快捷按钮
+                    if (widget.showGuideShortcut &&
+                        !guideInMenu &&
+                        channel != null)
+                      Positioned(
+                        right: 3,
+                        bottom: 3,
+                        child: IconButton(
+                          tooltip: AppStrings.of(context)?.programmeTimeline ??
+                              '节目时间线',
+                          visualDensity: VisualDensity.compact,
+                          iconSize: isMobile ? 15 : 19,
+                          color: Colors.white,
+                          style: IconButton.styleFrom(
+                              backgroundColor: Colors.black54),
+                          icon: const Icon(Icons.calendar_view_day_outlined),
+                          onPressed: () => Navigator.pushNamed(
+                            context,
+                            AppRouter.epg,
+                            arguments: {'channel': channel},
+                          ),
+                        ),
                       ),
                     // Unavailable indicator
                     if (widget.isUnavailable)
@@ -415,6 +450,29 @@ class _ChannelCardState extends State<ChannelCard> {
         ],
       ],
     );
+  }
+
+  // 桌面/手机：卡片菜单里的节目时间线入口
+  Future<void> _showGuideMenu(Channel channel) async {
+    final strings = AppStrings.of(context);
+    final open = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        backgroundColor: AppTheme.getSurfaceColor(ctx),
+        title: Text(strings?.programmeTimeline ?? '节目时间线'),
+        children: [
+          ListTile(
+            title: Text(channel.name),
+            leading: const Icon(Icons.calendar_today_outlined),
+            onTap: () => Navigator.pop(ctx, true),
+          ),
+        ],
+      ),
+    );
+    if (open == true && mounted) {
+      Navigator.pushNamed(context, AppRouter.epg,
+          arguments: {'channel': channel});
+    }
   }
 
   // TV端长按菜单

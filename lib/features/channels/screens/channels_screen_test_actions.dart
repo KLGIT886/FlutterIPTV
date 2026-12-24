@@ -364,23 +364,27 @@ extension _ChannelsScreenTestActions on _ChannelsScreenState {
               ),
 
               // 节目时间线（按频道查看整日节目单，支持回看）
-              ListTile(
-                leading: Icon(
-                  Icons.timeline_rounded,
-                  color: AppTheme.getTextSecondary(context),
+              // TV 端走卡片长按菜单，这里只给桌面与手机，避免 TV 上出现重复入口
+              if (!PlatformDetector.isTV &&
+                  (PlatformDetector.isMobile || PlatformDetector.isWindows))
+                ListTile(
+                  leading: Icon(
+                    Icons.timeline_rounded,
+                    color: AppTheme.getTextSecondary(context),
+                  ),
+                  title: Text(
+                    AppStrings.of(context)?.programmeTimeline ??
+                        'Programme timeline',
+                    style: TextStyle(color: AppTheme.getTextPrimary(context)),
+                  ),
+                  onTap: () {
+                    Navigator.pop(context);
+                    Navigator.of(context)
+                        .pushNamed(AppRouter.epg, arguments: {
+                      'channel': channel,
+                    });
+                  },
                 ),
-                title: Text(
-                  AppStrings.of(context)?.programmeTimeline ??
-                      'Programme timeline',
-                  style: TextStyle(color: AppTheme.getTextPrimary(context)),
-                ),
-                onTap: () {
-                  Navigator.pop(context);
-                  Navigator.of(context).pushNamed(AppRouter.epg, arguments: {
-                    'channelId': channel.id,
-                  });
-                },
-              ),
 
               // 如果是失效频道，显示恢复选项
               if (ChannelProvider.isUnavailableChannel(channel.groupName))

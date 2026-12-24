@@ -12,6 +12,7 @@ import '../../features/search/screens/search_screen.dart';
 import '../../features/settings/screens/settings_screen.dart';
 import '../../features/epg/screens/epg_screen.dart';
 import '../../features/settings/providers/settings_provider.dart';
+import '../models/channel.dart';
 
 class AppRouter {
   // Route observer for tracking navigation
@@ -78,7 +79,9 @@ class AppRouter {
         final args = settings.arguments as Map<String, dynamic>?;
         return _buildRoute(
           EpgScreen(
+            channel: args?['channel'] as Channel?,
             channelId: args?['channelId'],
+            fromPlayer: args?['fromPlayer'] == true,
           ),
           settings,
         );
