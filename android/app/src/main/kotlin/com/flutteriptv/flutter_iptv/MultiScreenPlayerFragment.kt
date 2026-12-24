@@ -21,13 +21,21 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.ui.PlayerView
 import java.net.URL
@@ -48,6 +56,9 @@ class MultiScreenPlayerFragment : Fragment() {
 
     // 4个播放器实例
     private val players = arrayOfNulls<ExoPlayer>(4)
+    // 解码槽位调度：4 个播放器并发查询编解码能力时按槽位分配，避免抢不到硬解
+    private val decoderPool = MultiScreenDecoderPool(players.size)
+    private val videoDecoders = arrayOfNulls<String>(players.size)
     private val playerViews = arrayOfNulls<PlayerView>(4)
     private val screenContainers = arrayOfNulls<View>(4)
     private val overlays = arrayOfNulls<View>(4)
@@ -142,11 +153,6 @@ class MultiScreenPlayerFragment : Fragment() {
     var onExitToNormalPlayer: ((Int, Int) -> Unit)? = null  // 退出到普通播放器，传递当前频道索引和源索引
 
     companion object {
-        private const val ARG_CHANNEL_URLS = "channel_urls"
-        private const val ARG_CHANNEL_NAMES = "channel_names"
-        private const val ARG_CHANNEL_GROUPS = "channel_groups"
-        private const val ARG_CHANNEL_SOURCES = "channel_sources"
-        private const val ARG_CHANNEL_LOGOS = "channel_logos"
         private const val ARG_INITIAL_CHANNEL_INDEX = "initial_channel_index"
         private const val ARG_INITIAL_SOURCE_INDEX = "initial_source_index"
         private const val ARG_VOLUME_BOOST_DB = "volume_boost_db"
@@ -162,11 +168,6 @@ class MultiScreenPlayerFragment : Fragment() {
         private val loadingUrls = hashSetOf<String>()
 
         fun newInstance(
-            channelUrls: ArrayList<String>,
-            channelNames: ArrayList<String>,
-            channelGroups: ArrayList<String>,
-            channelSources: ArrayList<ArrayList<String>>,
-            channelLogos: ArrayList<String>,
             initialChannelIndex: Int = 0,
             initialSourceIndex: Int = 0,
             volumeBoostDb: Int = 0,
@@ -179,11 +180,6 @@ class MultiScreenPlayerFragment : Fragment() {
         ): MultiScreenPlayerFragment {
             return MultiScreenPlayerFragment().apply {
                 arguments = Bundle().apply {
-                    putStringArrayList(ARG_CHANNEL_URLS, channelUrls)
-                    putStringArrayList(ARG_CHANNEL_NAMES, channelNames)
-                    putStringArrayList(ARG_CHANNEL_GROUPS, channelGroups)
-                    putSerializable(ARG_CHANNEL_SOURCES, channelSources)
-                    putStringArrayList(ARG_CHANNEL_LOGOS, channelLogos)
                     putInt(ARG_INITIAL_CHANNEL_INDEX, initialChannelIndex)
                     putInt(ARG_INITIAL_SOURCE_INDEX, initialSourceIndex)
                     putInt(ARG_VOLUME_BOOST_DB, volumeBoostDb)
@@ -225,13 +221,14 @@ class MultiScreenPlayerFragment : Fragment() {
         var restoreFocusedIndex = -1
         var restoreScreenStates: ArrayList<ArrayList<String>>? = null
         
+        // 频道目录从会话存储读取，避免上千个频道走 Bundle 触发 TransactionTooLargeException
+        channelUrls = ArrayList(TvPlayerSessionStore.urls)
+        channelNames = ArrayList(TvPlayerSessionStore.names)
+        channelGroups = ArrayList(TvPlayerSessionStore.groups)
+        channelSources = ArrayList(TvPlayerSessionStore.sources.map { ArrayList(it) })
+        channelLogos = ArrayList(TvPlayerSessionStore.logos)
+
         arguments?.let {
-            channelUrls = it.getStringArrayList(ARG_CHANNEL_URLS) ?: arrayListOf()
-            channelNames = it.getStringArrayList(ARG_CHANNEL_NAMES) ?: arrayListOf()
-            channelGroups = it.getStringArrayList(ARG_CHANNEL_GROUPS) ?: arrayListOf()
-            @Suppress("UNCHECKED_CAST")
-            channelSources = it.getSerializable(ARG_CHANNEL_SOURCES) as? ArrayList<ArrayList<String>> ?: arrayListOf()
-            channelLogos = it.getStringArrayList(ARG_CHANNEL_LOGOS) ?: arrayListOf()
             initialChannelIndex = it.getInt(ARG_INITIAL_CHANNEL_INDEX, 0)
             initialSourceIndex = it.getInt(ARG_INITIAL_SOURCE_INDEX, 0)
             volumeBoostDb = it.getInt(ARG_VOLUME_BOOST_DB, 0)
@@ -358,6 +355,27 @@ class MultiScreenPlayerFragment : Fragment() {
 
         loudnessNormalizers[index].enabled = TvPlayerSessionStore.volumeNormalization
         val renderersFactory = object : DefaultRenderersFactory(requireContext()) {
+            override fun buildVideoRenderers(
+                context: android.content.Context,
+                extensionRendererMode: Int,
+                mediaCodecSelector: MediaCodecSelector,
+                enableDecoderFallback: Boolean,
+                eventHandler: Handler,
+                eventListener: VideoRendererEventListener,
+                allowedVideoJoiningTimeMs: Long,
+                out: ArrayList<Renderer>
+            ) {
+                val builder = MediaCodecVideoRenderer.Builder(context)
+                    .setCodecAdapterFactory(codecAdapterFactory)
+                    .setMediaCodecSelector(mediaCodecSelector)
+                    .setAllowedJoiningTimeMs(allowedVideoJoiningTimeMs)
+                    .setEnableDecoderFallback(enableDecoderFallback)
+                    .setEventHandler(eventHandler)
+                    .setEventListener(eventListener)
+                    .setMaxDroppedFramesToNotify(50)
+                out.add(MultiScreenVideoRenderer(builder, decoderPool))
+            }
+
             override fun buildAudioSink(
                 context: android.content.Context,
                 enableFloatOutput: Boolean,
@@ -372,6 +390,16 @@ class MultiScreenPlayerFragment : Fragment() {
                     .build()
             }
         }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+            .setMediaCodecSelector(MediaCodecSelector { mime, secure, tunnel ->
+                val codecs = MediaCodecUtil.getDecoderInfos(mime, secure, tunnel)
+                if (!MimeTypes.isVideo(mime) || secure || tunnel) return@MediaCodecSelector codecs
+                val hardware = codecs.firstOrNull { it.hardwareAccelerated }
+                if (decoderPool.preferSoftware(index, hardware?.maxSupportedInstances ?: -1)) {
+                    codecs.filter { it.softwareOnly }.ifEmpty { codecs }
+                } else {
+                    codecs
+                }
+            })
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(15000, 30000, 500, 1500)
@@ -398,6 +426,20 @@ class MultiScreenPlayerFragment : Fragment() {
                 player.repeatMode = Player.REPEAT_MODE_OFF
                 // 只有活动屏幕有声音
                 player.volume = if (index == activeScreenIndex) getEffectiveVolume() else 0f
+
+                // 记录实际生效的视频解码器，供解码资源不足时判断是否需要软解重试
+                player.addAnalyticsListener(object : AnalyticsListener {
+                    override fun onVideoDecoderInitialized(
+                        eventTime: AnalyticsListener.EventTime,
+                        decoderName: String,
+                        initializedTimestampMs: Long,
+                        initializationDurationMs: Long
+                    ) {
+                        if (players[index] !== player) return
+                        videoDecoders[index] = decoderName
+                        NativeLogger.i(TAG, "屏幕 $index 视频解码器 $decoderName")
+                    }
+                })
 
                 player.addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(playbackState: Int) {
@@ -428,6 +470,18 @@ class MultiScreenPlayerFragment : Fragment() {
                     }
 
                     override fun onVideoSizeChanged(videoSize: VideoSize) {
+                        decoderPool.setVideoSize(index, videoSize.width, videoSize.height)
+                        val state = screenStates[index]
+                        if (state.channelIndex >= 0 && state.channelUrl.isNotEmpty()) {
+                            // 记住这一路源的实测画质，下次起播优先选它
+                            SourceHealthStore.markSuccess(
+                                channelKey = getChannelKey(state.channelIndex),
+                                sourceIndex = state.currentSourceIndex,
+                                url = state.channelUrl,
+                                width = videoSize.width,
+                                height = videoSize.height
+                            )
+                        }
                         screenStates[index].videoWidth = videoSize.width
                         screenStates[index].videoHeight = videoSize.height
                         NativeLogger.d(TAG, "屏幕 $index 视频尺寸: ${videoSize.width}x${videoSize.height}")
@@ -438,6 +492,12 @@ class MultiScreenPlayerFragment : Fragment() {
                         NativeLogger.e(TAG, "屏幕 $index 播放器错误: ${error.message}, 错误码: ${error.errorCode}", error)
                         error.cause?.let { cause ->
                             NativeLogger.e(TAG, "屏幕 $index 错误原因: ${cause.message}", cause)
+                        }
+                        if (retryVideoDecoder(index, error)) return
+                        val failedUrl = screenStates[index].channelUrl
+                        if (failedUrl.isNotEmpty()) {
+                            // 失败源进入短期冷却，后续换源会优先跳过它
+                            SourceHealthStore.markFailed(failedUrl)
                         }
                         screenStates[index].isLoading = false
                         
@@ -465,11 +525,16 @@ class MultiScreenPlayerFragment : Fragment() {
                             state.isLoading = true
                             updateScreenOverlay(index)
                             
-                            // 在后台线程检测源
+                            // 在后台线程检测源（未冷却的源优先）
                             Thread {
                                 val originalName = state.channelName
+                                val candidates = SourceHealthStore.buildCandidateOrder(
+                                    sources = sources,
+                                    currentIndex = state.currentSourceIndex,
+                                    direction = 1
+                                )
                                 var foundIndex = -1
-                                for (i in (state.currentSourceIndex + 1) until sources.size) {
+                                for (i in candidates) {
                                     activity?.runOnUiThread {
                                         // 更新状态显示正在检测的源
                                         state.channelName = "$originalName (检测 ${i+1}/${sources.size})"
@@ -530,9 +595,19 @@ class MultiScreenPlayerFragment : Fragment() {
         return (baseVolume * boostFactor).coerceIn(0.0, 2.0).toFloat()
     }
 
+    /** 频道键：用「频道名 + 主源地址」，播放列表刷新后仍能命中记住的可用源。 */
+    private fun getChannelKey(channelIndex: Int): String {
+        val name = channelNames.getOrElse(channelIndex) { "" }
+        val primary = channelUrls.getOrElse(channelIndex) { "" }
+        return "$name|$primary"
+    }
+
     private fun playChannelOnScreen(screenIndex: Int, channelIndex: Int, sourceIndex: Int = 0) {
         if (screenIndex < 0 || screenIndex > 3) return
         if (channelIndex < 0 || channelIndex >= channelUrls.size) return
+
+        // 换台前先占一个解码槽位，避免四路并发抢硬解实例
+        decoderPool.begin(screenIndex)
 
         // 记录观看历史
         (activity as? MainActivity)?.addWatchHistory(channelIndex)
@@ -543,60 +618,87 @@ class MultiScreenPlayerFragment : Fragment() {
         
         val name = channelNames.getOrElse(channelIndex) { "Channel ${channelIndex + 1}" }
         
-        // 如果有多个源且未指定特定源（sourceIndex == 0），则进行自动检测
+        // 如果有多个源且未指定特定源（sourceIndex == 0），按健康记忆与并发探活选源
         if (sources.size > 1 && sourceIndex == 0) {
-            Log.d(TAG, "Multi-source channel '$name' on screen $screenIndex, starting auto-detection")
-            
+            val channelKey = getChannelKey(channelIndex)
+            val initialIndex = SourceHealthStore.getInitialSourceIndex(
+                channelKey = channelKey,
+                sources = sources,
+                requestedIndex = 0
+            ).coerceIn(0, sources.size - 1)
+
             // 先更新UI为加载状态
             screenStates[screenIndex].apply {
                 this.channelIndex = channelIndex
                 this.channelName = name
-                this.channelUrl = "" // 暂时为空
+                this.channelUrl = ""
                 this.isLoading = true
                 this.hasError = false
                 this.videoWidth = 0
                 this.videoHeight = 0
                 this.retryCount = 0
-                this.currentSourceIndex = 0
+                this.currentSourceIndex = initialIndex
             }
             updateScreenOverlay(screenIndex)
-            
-            // 在后台线程检测源
-            Thread {
-                var foundIndex = -1
-                for (i in sources.indices) {
-                    activity?.runOnUiThread {
-                        screenStates[screenIndex].channelName = "$name (检测 ${i+1}/${sources.size})"
-                        updateScreenOverlay(screenIndex)
-                    }
-                    
-                    if (testSource(sources[i])) {
-                        Log.d(TAG, "Screen $screenIndex: Source ${i + 1} available")
-                        foundIndex = i
-                        break
-                    }
+
+            if (SourceHealthStore.hasPreferredSource(channelKey) &&
+                !SourceHealthStore.isInCooldown(sources[initialIndex])
+            ) {
+                // 上次已确认这个源能出流：跳过探活直接起播
+                NativeLogger.i(
+                    TAG,
+                    "屏幕 $screenIndex 命中历史可用源 ${initialIndex + 1}/${sources.size}"
+                )
+                screenStates[screenIndex].apply {
+                    this.channelUrl = sources[initialIndex]
+                    this.currentSourceIndex = initialIndex
                 }
-                
-                // 如果所有源都不可用，使用第一个源（会报错然后触发onPlayerError的重试逻辑）
-                if (foundIndex == -1) foundIndex = 0
-                
-                val finalIndex = foundIndex
-                val finalUrl = sources[finalIndex]
-                
+                updateScreenOverlay(screenIndex)
+                playUrlOnScreen(screenIndex, sources[initialIndex])
+                return
+            }
+
+            // 画质最高的健康源排最前，其余源最多 3 路并发探测
+            val candidates = listOf(initialIndex) + sources.indices.filter { it != initialIndex }
+            SourceHealthStore.backgroundExecutor.execute {
+                if (!isAdded) return@execute
+                val hit = SourceHealthStore.findFirstAvailableSource(
+                    sources = sources,
+                    candidates = candidates,
+                    userAgent = userAgent,
+                    isCancelled = {
+                        !isAdded || screenStates[screenIndex].channelIndex != channelIndex
+                    },
+                    onChecking = { index ->
+                        activity?.runOnUiThread {
+                            screenStates[screenIndex].channelName =
+                                "$name (检测 ${index + 1}/${sources.size})"
+                            updateScreenOverlay(screenIndex)
+                        }
+                    }
+                )
+
                 activity?.runOnUiThread {
+                    if (!isAdded) return@runOnUiThread
+                    if (screenStates[screenIndex].channelIndex != channelIndex) return@runOnUiThread
+
+                    // 所有源都不可用时回退首个候选（会报错并触发 onPlayerError 的换源逻辑）
+                    val finalIndex = hit?.first ?: initialIndex
+                    val finalUrl = sources[finalIndex]
+
                     // 恢复原始频道名称
                     screenStates[screenIndex].channelName = name
-                    
+
                     // 更新状态并播放
                     screenStates[screenIndex].apply {
                         this.channelUrl = finalUrl
                         this.currentSourceIndex = finalIndex
                     }
                     updateScreenOverlay(screenIndex)
-                    
+
                     playUrlOnScreen(screenIndex, finalUrl)
                 }
-            }.start()
+            }
         } else {
             // 直接播放（单源或指定了源）
             val validSourceIndex = if (sources.isNotEmpty()) sourceIndex.coerceIn(0, sources.size - 1) else 0
@@ -672,6 +774,25 @@ class MultiScreenPlayerFragment : Fragment() {
         }.start()
     }
 
+    // 解码器可能初始化成功，却在分配输出缓冲时失败，Media3 的初始化回退覆盖不到这种情况。
+    private fun retryVideoDecoder(index: Int, error: PlaybackException): Boolean {
+        if (error.errorCode != PlaybackException.ERROR_CODE_DECODER_INIT_FAILED &&
+            error.errorCode != PlaybackException.ERROR_CODE_DECODING_FAILED
+        ) return false
+        val mime = (error as? ExoPlaybackException)?.rendererFormat?.sampleMimeType ?: return false
+        if (!MimeTypes.isVideo(mime)) return false
+        val state = screenStates[index]
+        if (state.channelIndex < 0 || state.channelUrl.isEmpty()) return false
+        if (videoDecoders[index]?.let { !isHardwareDecoderName(it) } == true) return false
+        if (!decoderPool.retryInSoftware(index)) return false
+        NativeLogger.w(TAG, "屏幕 $index 视频解码资源不足，使用软解重试当前源")
+        handler.post {
+            if (!isAdded || view == null) return@post
+            playUrlOnScreen(index, state.channelUrl)
+        }
+        return true
+    }
+
     // 检测源是否可用（在后台线程执行）
     // 同时解析302重定向并缓存真实地址，避免播放时重复请求
     private fun testSource(url: String): Boolean {
@@ -697,6 +818,8 @@ class MultiScreenPlayerFragment : Fragment() {
 
         players[screenIndex]?.stop()
         players[screenIndex]?.clearMediaItems()
+        decoderPool.release(screenIndex)
+        videoDecoders[screenIndex] = null
 
         screenStates[screenIndex].apply {
             channelIndex = -1
@@ -1265,6 +1388,8 @@ class MultiScreenPlayerFragment : Fragment() {
         for (i in 0..3) {
             players[i]?.release()
             players[i] = null
+            decoderPool.release(i)
+            videoDecoders[i] = null
         }
         
         activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

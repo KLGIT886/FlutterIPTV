@@ -40,7 +40,8 @@ object RedirectResolver {
     
     // 缓存配置
     private const val CACHE_EXPIRY_MS = 24 * 60 * 60 * 1000L // 24小时
-    private val redirectCache = mutableMapOf<String, Pair<String, Long>>()
+    // 并发探活会多线程读写，这里必须是并发安全的
+    private val redirectCache = ConcurrentHashMap<String, Pair<String, Long>>()
 
     /**
      * 真实地址 -> 探测到的 MIME（如 m3u8/mpd）。
@@ -106,6 +107,119 @@ object RedirectResolver {
         }
         
         return realUrl
+    }
+
+    /** 源探活结果：是否真的出流、解析后的真实地址、耗时与失败原因。 */
+    data class ProbeResult(
+        val available: Boolean,
+        val resolvedUrl: String,
+        val statusCode: Int = 0,
+        val latencyMs: Long = 0L,
+        val reason: String = "",
+        val mimeType: String? = null
+    )
+
+    /**
+     * 探测源是否真的出流：GET 跟随重定向，读到首包字节即认为可用；
+     * 顺手把真实地址与 MIME 写进缓存，起播时直接命中，避免二次请求。
+     */
+    fun probeSource(
+        rawUrl: String,
+        userAgent: String = DEFAULT_USER_AGENT,
+        isCancelled: () -> Boolean = { false }
+    ): ProbeResult {
+        val startTime = System.currentTimeMillis()
+        val cleanUrl = rawUrl.split('$').firstOrNull()?.trim().orEmpty()
+        if (cleanUrl.isEmpty()) return ProbeResult(false, "", 0, 0L, "Empty URL")
+        if (isCancelled()) return ProbeResult(false, cleanUrl, 0, 0L, "Cancelled")
+
+        // 非 HTTP 协议无法用 HTTP 探测，交给播放器直连
+        if (!isHttpProtocol(cleanUrl)) {
+            return ProbeResult(
+                true, cleanUrl, 200, System.currentTimeMillis() - startTime, "Direct non-HTTP"
+            )
+        }
+        if (isUdpxyUrl(cleanUrl) || isDirectStreamUrl(cleanUrl)) {
+            return ProbeResult(
+                true, cleanUrl, 200, System.currentTimeMillis() - startTime, "Direct stream"
+            )
+        }
+
+        var currentUrl = cleanUrl
+        for (depth in 0..MAX_REDIRECT_DEPTH) {
+            if (isCancelled()) {
+                return ProbeResult(
+                    false, currentUrl, 0, System.currentTimeMillis() - startTime, "Cancelled"
+                )
+            }
+            try {
+                val connection = java.net.URL(currentUrl).openConnection() as HttpURLConnection
+                if (connection is HttpsURLConnection) {
+                    connection.sslSocketFactory = sslContext.socketFactory
+                    connection.hostnameVerifier = trustAllHostnames
+                }
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = CONNECT_TIMEOUT
+                connection.readTimeout = READ_TIMEOUT
+                connection.setRequestProperty("User-Agent", userAgent)
+                connection.setRequestProperty("Accept", "*/*")
+                connection.connect()
+
+                val responseCode = connection.responseCode
+                if (responseCode in 300..399) {
+                    val location = connection.getHeaderField("Location")
+                    connection.disconnect()
+                    if (location.isNullOrBlank()) {
+                        return ProbeResult(
+                            false, currentUrl, responseCode,
+                            System.currentTimeMillis() - startTime, "Empty redirect location"
+                        )
+                    }
+                    currentUrl = java.net.URL(java.net.URL(currentUrl), location).toString()
+                    continue
+                }
+                if (responseCode !in 200..299) {
+                    connection.disconnect()
+                    return ProbeResult(
+                        false, currentUrl, responseCode,
+                        System.currentTimeMillis() - startTime, "HTTP $responseCode"
+                    )
+                }
+
+                val contentType = connection.contentType?.lowercase().orEmpty()
+                if (contentType.contains("text/html")) {
+                    connection.disconnect()
+                    return ProbeResult(
+                        false, currentUrl, responseCode,
+                        System.currentTimeMillis() - startTime, "HTML error page"
+                    )
+                }
+
+                val buffer = ByteArray(64)
+                val bytesRead = connection.inputStream.use { it.read(buffer) }
+                connection.disconnect()
+                val elapsed = System.currentTimeMillis() - startTime
+                if (bytesRead <= 0) {
+                    return ProbeResult(false, currentUrl, responseCode, elapsed, "No stream bytes")
+                }
+
+                val mimeType =
+                    detectMimeTypeFromContentType(contentType) ?: detectMimeTypeFromUrl(currentUrl)
+                mimeType?.let { mimeCache[currentUrl] = it }
+                if (currentUrl != cleanUrl) {
+                    redirectCache[cleanUrl] = Pair(currentUrl, System.currentTimeMillis())
+                }
+                return ProbeResult(true, currentUrl, responseCode, elapsed, "OK", mimeType)
+            } catch (e: Exception) {
+                return ProbeResult(
+                    false, currentUrl, 0, System.currentTimeMillis() - startTime,
+                    e.message ?: "Probe exception"
+                )
+            }
+        }
+        return ProbeResult(
+            false, currentUrl, 0, System.currentTimeMillis() - startTime, "Too many redirects"
+        )
     }
     
     /**

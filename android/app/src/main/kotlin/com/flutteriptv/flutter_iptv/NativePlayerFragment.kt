@@ -216,13 +216,6 @@ class NativePlayerFragment : Fragment() {
         private const val ARG_VIDEO_URL = "video_url"
         private const val ARG_CHANNEL_NAME = "channel_name"
         private const val ARG_CHANNEL_INDEX = "channel_index"
-        private const val ARG_CHANNEL_URLS = "channel_urls"
-        private const val ARG_CHANNEL_NAMES = "channel_names"
-        private const val ARG_CHANNEL_GROUPS = "channel_groups"
-        private const val ARG_CHANNEL_SOURCES = "channel_sources"
-        private const val ARG_CHANNEL_LOGOS = "channel_logos"
-        private const val ARG_CHANNEL_EPG_IDS = "channel_epg_ids"
-        private const val ARG_CHANNEL_IS_SEEKABLE = "channel_is_seekable"
         private const val ARG_IS_DLNA_MODE = "is_dlna_mode"
         private const val ARG_BUFFER_STRENGTH = "buffer_strength"
         private const val ARG_SHOW_FPS = "show_fps"
@@ -239,13 +232,6 @@ class NativePlayerFragment : Fragment() {
             videoUrl: String,
             channelName: String,
             channelIndex: Int = 0,
-            channelUrls: ArrayList<String>? = null,
-            channelNames: ArrayList<String>? = null,
-            channelGroups: ArrayList<String>? = null,
-            channelSources: ArrayList<ArrayList<String>>? = null,
-            channelLogos: ArrayList<String>? = null,
-            channelEpgIds: ArrayList<String>? = null,
-            channelIsSeekable: ArrayList<Boolean>? = null,
             isDlnaMode: Boolean = false,
             bufferStrength: String = "fast",
             showFps: Boolean = true,
@@ -263,13 +249,6 @@ class NativePlayerFragment : Fragment() {
                     putString(ARG_VIDEO_URL, videoUrl)
                     putString(ARG_CHANNEL_NAME, channelName)
                     putInt(ARG_CHANNEL_INDEX, channelIndex)
-                    channelUrls?.let { putStringArrayList(ARG_CHANNEL_URLS, it) }
-                    channelNames?.let { putStringArrayList(ARG_CHANNEL_NAMES, it) }
-                    channelGroups?.let { putStringArrayList(ARG_CHANNEL_GROUPS, it) }
-                    channelSources?.let { putSerializable(ARG_CHANNEL_SOURCES, it) }
-                    channelLogos?.let { putStringArrayList(ARG_CHANNEL_LOGOS, it) }
-                    channelEpgIds?.let { putStringArrayList(ARG_CHANNEL_EPG_IDS, it) }
-                    channelIsSeekable?.let { putBooleanArray(ARG_CHANNEL_IS_SEEKABLE, it.toBooleanArray()) }
                     putBoolean(ARG_IS_DLNA_MODE, isDlnaMode)
                     putString(ARG_BUFFER_STRENGTH, bufferStrength)
                     putBoolean(ARG_SHOW_FPS, showFps)
@@ -296,24 +275,19 @@ class NativePlayerFragment : Fragment() {
         
         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
+        // 频道目录从会话存储读取，避免上千个频道走 Bundle 触发 TransactionTooLargeException
+        channelUrls = ArrayList(TvPlayerSessionStore.urls)
+        channelNames = ArrayList(TvPlayerSessionStore.names)
+        channelGroups = ArrayList(TvPlayerSessionStore.groups)
+        channelSources = ArrayList(TvPlayerSessionStore.sources.map { ArrayList(it) })
+        channelLogos = ArrayList(TvPlayerSessionStore.logos)
+        channelEpgIds = ArrayList(TvPlayerSessionStore.epgIds)
+        channelIsSeekable = ArrayList(TvPlayerSessionStore.isSeekable)
+
         arguments?.let {
             currentUrl = it.getString(ARG_VIDEO_URL, "")
             currentName = it.getString(ARG_CHANNEL_NAME, "")
             currentIndex = it.getInt(ARG_CHANNEL_INDEX, 0)
-            channelUrls = it.getStringArrayList(ARG_CHANNEL_URLS) ?: arrayListOf()
-            channelNames = it.getStringArrayList(ARG_CHANNEL_NAMES) ?: arrayListOf()
-            channelGroups = it.getStringArrayList(ARG_CHANNEL_GROUPS) ?: arrayListOf()
-            @Suppress("UNCHECKED_CAST")
-            channelSources = it.getSerializable(ARG_CHANNEL_SOURCES) as? ArrayList<ArrayList<String>> ?: arrayListOf()
-            channelLogos = it.getStringArrayList(ARG_CHANNEL_LOGOS) ?: arrayListOf()
-            channelEpgIds = it.getStringArrayList(ARG_CHANNEL_EPG_IDS) ?: arrayListOf()
-            // 读取 isSeekable 数组
-            val isSeekableArray = it.getBooleanArray(ARG_CHANNEL_IS_SEEKABLE)
-            channelIsSeekable = if (isSeekableArray != null) {
-                ArrayList(isSeekableArray.toList())
-            } else {
-                arrayListOf()
-            }
             isDlnaMode = it.getBoolean(ARG_IS_DLNA_MODE, false)
             bufferStrength = it.getString(ARG_BUFFER_STRENGTH, "fast") ?: "fast"
             progressBarMode = it.getString(ARG_PROGRESS_BAR_MODE, "auto") ?: "auto" // 读取进度条显示模式
@@ -486,41 +460,75 @@ class NativePlayerFragment : Fragment() {
             val sources = getCurrentSources()
             Log.d(TAG, "获取到 ${sources.size} 个源")
             
-            if (sources.size > 1 && currentSourceIndex == 0) {
-                Log.d(TAG, "频道有多个源且未指定特定源(index=0)，开始在后台线程检测...")
-                
-                // 显示正在检测的状态
-                updateStatus("检测源...")
-                showLoading()
-                
-                // 在后台线程检测源
-                Thread {
-                    var foundSourceIndex = 0
-                    for (i in sources.indices) {
-                        // 实时更新UI显示当前检测的源
+            if (sources.size > 1 && currentSourceIndex in 1 until sources.size) {
+                // Flutter 侧显式指定的源：直接播放，不做探活
+                Log.d(TAG, "首次播放，使用指定源 ${currentSourceIndex + 1}/${sources.size}")
+                updateSourceIndicator()
+                playUrl(sources[currentSourceIndex])
+            } else if (sources.size > 1) {
+                val channelKey = getCurrentChannelKey()
+                val initialIndex = SourceHealthStore.getInitialSourceIndex(
+                    channelKey = channelKey,
+                    sources = sources,
+                    requestedIndex = currentSourceIndex
+                ).coerceIn(0, sources.size - 1)
+
+                if (SourceHealthStore.hasPreferredSource(channelKey) &&
+                    !SourceHealthStore.isInCooldown(sources[initialIndex])
+                ) {
+                    // 上次已确认这个源能出流：跳过探活直接起播
+                    NativeLogger.i(
+                        TAG,
+                        "首次播放，命中历史可用源 ${initialIndex + 1}/${sources.size}，直接起播"
+                    )
+                    currentSourceIndex = initialIndex
+                    updateSourceIndicator()
+                    playUrl(sources[initialIndex])
+                } else {
+                    Log.d(TAG, "频道有多个源且无历史记录，开始并发探活...")
+
+                    // 显示正在检测的状态
+                    updateStatus("检测源...")
+                    showLoading()
+
+                    // 画质最高的健康源排在最前，其余源最多 3 路并发探测
+                    val candidates =
+                        listOf(initialIndex) + sources.indices.filter { it != initialIndex }
+                    SourceHealthStore.backgroundExecutor.execute {
+                        if (!isAdded) return@execute
+                        val hit = SourceHealthStore.findFirstAvailableSource(
+                            sources = sources,
+                            candidates = candidates,
+                            userAgent = userAgent,
+                            isCancelled = { !isAdded },
+                            onChecking = { index ->
+                                activity?.runOnUiThread {
+                                    updateStatus("检测源 ${index + 1}/${sources.size}")
+                                }
+                            }
+                        )
+
                         activity?.runOnUiThread {
-                            updateStatus("检测源 ${i + 1}/${sources.size}")
-                        }
-                        
-                        Log.d(TAG, "检测源 ${i + 1}/${sources.size}: ${sources[i]}")
-                        if (testSource(sources[i])) {
-                            foundSourceIndex = i
-                            Log.d(TAG, "✓ 源 ${i + 1} 可用")
-                            break
-                        } else {
-                            Log.d(TAG, "✗ 源 ${i + 1} 不可用")
+                            if (!isAdded) return@runOnUiThread
+                            val finalIndex = hit?.first ?: initialIndex
+                            currentSourceIndex = finalIndex
+                            val urlToPlay = sources[finalIndex]
+                            if (hit != null) {
+                                NativeLogger.i(
+                                    TAG,
+                                    "首次播放，使用源 ${finalIndex + 1}/${sources.size}: $urlToPlay"
+                                )
+                            } else {
+                                NativeLogger.w(
+                                    TAG,
+                                    "所有源探活失败，回退候选源 ${finalIndex + 1}/${sources.size}"
+                                )
+                            }
+                            updateSourceIndicator()
+                            playUrl(urlToPlay)
                         }
                     }
-                    
-                    val finalSourceIndex = foundSourceIndex
-                    activity?.runOnUiThread {
-                        currentSourceIndex = finalSourceIndex
-                        val urlToPlay = sources[currentSourceIndex]
-                        Log.d(TAG, "首次播放，使用源 ${currentSourceIndex + 1}/${sources.size}: $urlToPlay")
-                        updateSourceIndicator()
-                        playUrl(urlToPlay)
-                    }
-                }.start()
+                }
             } else {
                 Log.d(TAG, "直接播放指定源 (index=$currentSourceIndex) 或单源频道")
                 // 确保索引在有效范围内
@@ -1521,6 +1529,14 @@ class NativePlayerFragment : Fragment() {
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
                     videoWidth = videoSize.width
                     videoHeight = videoSize.height
+                    // 记住这一路源的实测画质（1080i/4K 都按像素数落档），下次起播优先选它
+                    SourceHealthStore.markSuccess(
+                        channelKey = getCurrentChannelKey(),
+                        sourceIndex = currentSourceIndex,
+                        url = currentUrl,
+                        width = videoSize.width,
+                        height = videoSize.height
+                    )
                     NativeLogger.d(TAG, "视频尺寸: ${videoWidth}x${videoHeight}")
                     updateVideoInfoDisplay()
                 }
@@ -1530,6 +1546,8 @@ class NativePlayerFragment : Fragment() {
                     error.cause?.let { cause ->
                         NativeLogger.e(TAG, "错误原因: ${cause.message}", cause)
                     }
+                    // 失败源进入短期冷却，后续换源与起播都会跳过它
+                    SourceHealthStore.markFailed(currentUrl)
                     
                     // 自动重试逻辑
                     if (retryCount < MAX_RETRIES) {
@@ -1864,6 +1882,19 @@ class NativePlayerFragment : Fragment() {
         }
     }
     
+    /**
+     * 频道键：用「频道名 + 主源地址」而不是自增索引，播放列表刷新后仍能命中
+     * SourceHealthStore 里记住的可用源。
+     */
+    private fun getCurrentChannelKey(): String {
+        return if (isDlnaMode) {
+            "dlna:$currentUrl"
+        } else {
+            val primary = channelUrls.getOrElse(currentIndex) { currentUrl }
+            "$currentName|$primary"
+        }
+    }
+
     // 获取当前频道的所有源
     private fun getCurrentSources(): List<String> {
         return if (currentIndex >= 0 && currentIndex < channelSources.size) {
@@ -1931,25 +1962,19 @@ class NativePlayerFragment : Fragment() {
             }
             
             try {
+                // 未冷却的源排在前面，冷却中的源兜底
+                val candidates = SourceHealthStore.buildCandidateOrder(
+                    sources = sources,
+                    currentIndex = startIndex,
+                    direction = direction
+                )
                 var found = false
-                var loopCount = 0
-                // 根据方向计算起始检查点
-                var indexToCheck = if (direction > 0) {
-                    (startIndex + 1) % sources.size
-                } else {
-                    (startIndex - 1 + sources.size) % sources.size
-                }
-                
-                // 循环检测，最多尝试 sources.size 次
-                while (loopCount < sources.size) {
+                var finalIndex = candidates.firstOrNull() ?: startIndex
+
+                for (indexToCheck in candidates) {
                     if (myVerificationId != currentVerificationId) {
                         activity?.runOnUiThread { isManualSwitching = false }
                         return@Thread
-                    }
-
-                    // 如果回到了起点，且不是第一次检查，则停止
-                    if (indexToCheck == startIndex) {
-                        break
                     }
 
                     activity?.runOnUiThread {
@@ -1958,30 +1983,21 @@ class NativePlayerFragment : Fragment() {
                             showControls()
                         }
                     }
-                    
+
                     Log.d(TAG, "检测源 ${indexToCheck + 1}/${sources.size}: ${sources[indexToCheck]}")
                     if (testSource(sources[indexToCheck])) {
                         found = true
+                        finalIndex = indexToCheck
                         break
                     }
-                    
+
                     Log.d(TAG, "源 ${indexToCheck + 1} 不可用，尝试下一个")
-                    
-                    // 继续下一个
-                    if (direction > 0) {
-                        indexToCheck = (indexToCheck + 1) % sources.size
-                    } else {
-                        indexToCheck = (indexToCheck - 1 + sources.size) % sources.size
-                    }
-                    loopCount++
                 }
-                
+
                 if (myVerificationId != currentVerificationId) {
                     activity?.runOnUiThread { isManualSwitching = false }
                     return@Thread
                 }
-                
-                val finalIndex = indexToCheck
                 activity?.runOnUiThread {
                     if (myVerificationId != currentVerificationId) {
                         isManualSwitching = false
@@ -2090,59 +2106,70 @@ class NativePlayerFragment : Fragment() {
         Log.d(TAG, "频道有 ${sources.size} 个源")
         
         if (sources.size > 1) {
-            Log.d(TAG, "开始在后台线程检测源...")
-            
-            // 显示正在检测的状态
-            updateStatus("检测源...")
-            showLoading()
-            
-            // 在后台线程检测源
-            Thread {
-                if (myVerificationId != currentVerificationId) return@Thread
-                
-                var foundSourceIndex = 0
-                for (i in sources.indices) {
-                    // 如果已经进行了新的操作，立即停止
-                    if (myVerificationId != currentVerificationId) return@Thread
-                    
-                    // 实时更新UI显示当前检测的源
+            val channelKey = getCurrentChannelKey()
+            val initialIndex = SourceHealthStore.getInitialSourceIndex(
+                channelKey = channelKey,
+                sources = sources,
+                requestedIndex = 0
+            ).coerceIn(0, sources.size - 1)
+
+            if (SourceHealthStore.hasPreferredSource(channelKey) &&
+                !SourceHealthStore.isInCooldown(sources[initialIndex])
+            ) {
+                // 切台时命中历史可用源，跳过探活直接起播
+                NativeLogger.i(
+                    TAG,
+                    "切台，命中历史可用源 ${initialIndex + 1}/${sources.size}，直接起播"
+                )
+                currentSourceIndex = initialIndex
+                updateSourceIndicator()
+                playUrl(sources[initialIndex])
+                checkInitialFavoriteStatus()
+                showControls()
+            } else {
+                Log.d(TAG, "开始在后台线程并发探活...")
+
+                // 显示正在检测的状态
+                updateStatus("检测源...")
+                showLoading()
+
+                val candidates =
+                    listOf(initialIndex) + sources.indices.filter { it != initialIndex }
+                SourceHealthStore.backgroundExecutor.execute {
+                    if (myVerificationId != currentVerificationId || !isAdded) return@execute
+
+                    val hit = SourceHealthStore.findFirstAvailableSource(
+                        sources = sources,
+                        candidates = candidates,
+                        userAgent = userAgent,
+                        isCancelled = { myVerificationId != currentVerificationId || !isAdded },
+                        onChecking = { index ->
+                            activity?.runOnUiThread {
+                                if (myVerificationId == currentVerificationId) {
+                                    updateStatus("检测源 ${index + 1}/${sources.size}")
+                                }
+                            }
+                        }
+                    )
+
                     activity?.runOnUiThread {
                         if (myVerificationId != currentVerificationId) return@runOnUiThread
-                        updateStatus("检测源 ${i + 1}/${sources.size}")
-                        currentSourceIndex = i
+
+                        val finalSourceIndex = hit?.first ?: initialIndex
+                        currentSourceIndex = finalSourceIndex
+                        val urlToPlay = sources[finalSourceIndex]
+                        Log.d(TAG, "使用源 ${finalSourceIndex + 1}/${sources.size}: $urlToPlay")
+
                         updateSourceIndicator()
+                        playUrl(urlToPlay)
+
+                        // 检查新频道的收藏状态
+                        checkInitialFavoriteStatus()
+
                         showControls()
                     }
-                    
-                    Log.d(TAG, "检测源 ${i + 1}/${sources.size}: ${sources[i]}")
-                    if (testSource(sources[i])) {
-                        foundSourceIndex = i
-                        Log.d(TAG, "✓ 源 ${i + 1} 可用")
-                        break
-                    } else {
-                        Log.d(TAG, "✗ 源 ${i + 1} 不可用")
-                    }
                 }
-                
-                if (myVerificationId != currentVerificationId) return@Thread
-                
-                val finalSourceIndex = foundSourceIndex
-                activity?.runOnUiThread {
-                    if (myVerificationId != currentVerificationId) return@runOnUiThread
-                    
-                    currentSourceIndex = finalSourceIndex
-                    val urlToPlay = sources[currentSourceIndex]
-                    Log.d(TAG, "使用源 ${currentSourceIndex + 1}/${sources.size}: $urlToPlay")
-                    
-                    updateSourceIndicator()
-                    playUrl(urlToPlay)
-                    
-                    // 检查新频道的收藏状态
-                    checkInitialFavoriteStatus()
-                    
-                    showControls()
-                }
-            }.start()
+            }
         } else {
             Log.d(TAG, "频道只有一个源，直接播放")
             val urlToPlay = if (sources.isNotEmpty() && currentSourceIndex < sources.size) {

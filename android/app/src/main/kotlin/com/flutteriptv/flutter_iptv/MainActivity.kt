@@ -2,6 +2,7 @@ package com.flutteriptv.flutter_iptv
 
 import android.content.Intent
 import android.content.res.Configuration
+import android.media.audiofx.DynamicsProcessing
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -29,7 +30,7 @@ class MainActivity: FlutterFragmentActivity() {
     private var playerContainer: FrameLayout? = null
     private var playerMethodChannel: MethodChannel? = null
     // Android 手机端音量归一化（系统音效，仅 API 28+）
-    private var mobileDynamicsProcessing: android.media.audiofx.DynamicsProcessing? = null
+    private var mobileDynamicsProcessing: DynamicsProcessing? = null
     
     private lateinit var backPressedCallback: OnBackPressedCallback
     
@@ -378,23 +379,20 @@ class MainActivity: FlutterFragmentActivity() {
         
         playerContainer?.visibility = View.VISIBLE
         
-        // 将 sources 转换为 ArrayList<ArrayList<String>>
-        val sourcesArrayList = sources?.map { ArrayList(it) }?.let { ArrayList(it) }
-        val logosArrayList = logos?.let { ArrayList(it) }
-        val epgIdsArrayList = epgIds?.let { ArrayList(it) }
-        val isSeekableArrayList = isSeekable?.let { ArrayList(it) }
-        
+        TvPlayerSessionStore.updateCatalog(
+            urls = urls,
+            names = names,
+            groups = groups,
+            sources = sources,
+            logos = logos,
+            epgIds = epgIds,
+            isSeekable = isSeekable
+        )
+
         playerFragment = NativePlayerFragment.newInstance(
             url,
             name,
             index,
-            urls?.let { ArrayList(it) },
-            names?.let { ArrayList(it) },
-            groups?.let { ArrayList(it) },
-            sourcesArrayList,
-            logosArrayList,
-            epgIdsArrayList,  // channelEpgIds
-            isSeekableArrayList,  // channelIsSeekable
             isDlnaMode,
             bufferStrength,
             showFps,
@@ -519,8 +517,13 @@ class MainActivity: FlutterFragmentActivity() {
         
         playerContainer?.visibility = View.VISIBLE
         
-        val sourcesArrayList = sources?.map { ArrayList(it) }?.let { ArrayList(it) } ?: arrayListOf()
-        val logosArrayList = logos?.let { ArrayList(it) } ?: arrayListOf()
+        TvPlayerSessionStore.updateCatalog(
+            urls = urls,
+            names = names,
+            groups = groups,
+            sources = sources,
+            logos = logos
+        )
         
         // 决定恢复状态的来源
         val savedStatesArrayList: ArrayList<ArrayList<String>>?
@@ -552,11 +555,6 @@ class MainActivity: FlutterFragmentActivity() {
         }
         
         multiScreenFragment = MultiScreenPlayerFragment.newInstance(
-            ArrayList(urls),
-            ArrayList(names),
-            ArrayList(groups),
-            sourcesArrayList,
-            logosArrayList,
             initialChannelIndex,
             initialSourceIndex,  // 传递初始源索引
             volumeBoostDb,
