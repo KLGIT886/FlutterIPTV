@@ -326,6 +326,7 @@ class NativePlayerChannel {
     bool showChannelName = false, // 多屏播放是否显示频道名称
     String? userAgent, // User-Agent for HTTP requests
     bool showUserAgent = false, // 是否在播放器OSD显示User-Agent
+    bool volumeNormalization = false, // 是否开启音量归一化
     Function? onClosed,
   }) async {
     try {
@@ -356,6 +357,7 @@ class NativePlayerChannel {
         'showChannelName': showChannelName, // 传递多屏频道名称显示设置
         'userAgent': userAgent, // 传递 User-Agent
         'showUserAgent': showUserAgent, // 传递是否显示User-Agent
+        'volumeNormalization': volumeNormalization, // 传递音量归一化开关
       });
       ServiceLocator.log.d('NativePlayerChannel: launch result=$result');
       return result ?? false;

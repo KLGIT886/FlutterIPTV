@@ -52,6 +52,9 @@ class MultiScreenPlayerFragment : Fragment() {
     private val screenContainers = arrayOfNulls<View>(4)
     private val overlays = arrayOfNulls<View>(4)
 
+    // 每个屏幕一个音量归一化处理器（开关由 TvPlayerSessionStore 下发）
+    private val loudnessNormalizers = Array(4) { LoudnessNormalizerProcessor(false) }
+
     // 屏幕状态
     data class ScreenState(
         var channelIndex: Int = -1,
@@ -353,8 +356,22 @@ class MultiScreenPlayerFragment : Fragment() {
     private fun initializePlayer(index: Int) {
         Log.d(TAG, "Initializing player $index")
 
-        val renderersFactory = DefaultRenderersFactory(requireContext())
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+        loudnessNormalizers[index].enabled = TvPlayerSessionStore.volumeNormalization
+        val renderersFactory = object : DefaultRenderersFactory(requireContext()) {
+            override fun buildAudioSink(
+                context: android.content.Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): androidx.media3.exoplayer.audio.AudioSink {
+                return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(
+                        arrayOf<androidx.media3.common.audio.AudioProcessor>(loudnessNormalizers[index])
+                    )
+                    .build()
+            }
+        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(15000, 30000, 500, 1500)

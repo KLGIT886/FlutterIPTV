@@ -525,20 +525,29 @@ class _LaunchOnBootTileState extends State<_LaunchOnBootTile> {
             onTap: () => showOrientationDialog(context, settings),
           ),
         ],
-        // 音量标准化 - 暂时隐藏（未实现）
-        // buildDivider(),
-        // buildSwitchTile(
-        //   context,
-        //   title: AppStrings.of(context)?.volumeNormalization ?? 'Volume Normalization',
-        //   subtitle: '${AppStrings.of(context)?.volumeNormalizationSubtitle ?? 'Auto-adjust volume differences between channels'} ${AppStrings.of(context)?.notImplemented ?? '(Not implemented)'}',
-        //   icon: Icons.volume_up_rounded,
-        //   value: settings.volumeNormalization,
-        //   onChanged: (value) {
-        //     settings.setVolumeNormalization(value);
-        //     final strings = AppStrings.of(context);
-        //     showError(context, strings?.volumeNormalizationNotImplemented ?? 'Volume normalization not implemented, setting will not take effect');
-        //   },
-        // ),
+        // 音量标准化
+        buildDivider(),
+        buildSwitchTile(
+          context,
+          title: AppStrings.of(context)?.volumeNormalization ??
+              'Volume Normalization',
+          subtitle: AppStrings.of(context)?.volumeNormalizationSubtitle ??
+              'Auto-adjust volume differences between channels',
+          icon: Icons.volume_up_rounded,
+          value: settings.volumeNormalization,
+          onChanged: (value) async {
+            await settings.setVolumeNormalization(value);
+            if (!context.mounted) return;
+            final strings = AppStrings.of(context);
+            showSuccess(
+                context,
+                value
+                    ? (strings?.volumeNormalizationEnabled ??
+                        'Volume normalization enabled')
+                    : (strings?.volumeNormalizationDisabled ??
+                        'Volume normalization disabled'));
+          },
+        ),
         // 音量增强 - 始终显示（已实现）
         buildDivider(),
         buildSelectTile(

@@ -119,6 +119,9 @@ class NativePlayerFragment : Fragment() {
     private var isManualSwitching = false
     private var currentVerificationId = 0L
 
+    // 音量归一化（PCM 管线 AGC，开关由 TvPlayerSessionStore 下发）
+    private val loudnessNormalizer = LoudnessNormalizerProcessor(false)
+
     private var currentUrl: String = ""
     private var currentName: String = ""
     private var currentIndex: Int = 0
@@ -1415,8 +1418,21 @@ class NativePlayerFragment : Fragment() {
         Log.d(TAG, "Initializing ExoPlayer")
         
         // Use DefaultRenderersFactory with FFmpeg extension for MP2/AC3/DTS audio support
-        val renderersFactory = DefaultRenderersFactory(requireContext())
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+        // 自定义 buildAudioSink，把音量归一化处理器挂进 PCM 音频管线
+        loudnessNormalizer.enabled = TvPlayerSessionStore.volumeNormalization
+        val renderersFactory = object : DefaultRenderersFactory(requireContext()) {
+            override fun buildAudioSink(
+                context: android.content.Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): androidx.media3.exoplayer.audio.AudioSink {
+                return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf<androidx.media3.common.audio.AudioProcessor>(loudnessNormalizer))
+                    .build()
+            }
+        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
         
         // 配置加载控制 - 根据缓冲强度设置
         val (minBuffer, maxBuffer, playbackBuffer, rebufferBuffer) = when (bufferStrength) {
@@ -2613,6 +2629,12 @@ class NativePlayerFragment : Fragment() {
         activity?.runOnUiThread {
             player?.volume = volume / 100f
         }
+    }
+
+    /** 运行期切换音量归一化（无需重建播放器，处理器内部直通/增益切换）。 */
+    fun setVolumeNormalization(enabled: Boolean) {
+        TvPlayerSessionStore.volumeNormalization = enabled
+        loudnessNormalizer.enabled = enabled
     }
     
     fun getPlaybackState(): Map<String, Any?> {

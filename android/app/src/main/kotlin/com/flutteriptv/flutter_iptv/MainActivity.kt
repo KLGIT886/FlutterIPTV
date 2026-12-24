@@ -28,6 +28,8 @@ class MainActivity: FlutterFragmentActivity() {
     private var multiScreenFragment: MultiScreenPlayerFragment? = null
     private var playerContainer: FrameLayout? = null
     private var playerMethodChannel: MethodChannel? = null
+    // Android 手机端音量归一化（系统音效，仅 API 28+）
+    private var mobileDynamicsProcessing: android.media.audiofx.DynamicsProcessing? = null
     
     private lateinit var backPressedCallback: OnBackPressedCallback
     
@@ -159,6 +161,10 @@ class MainActivity: FlutterFragmentActivity() {
                     val showChannelName = call.argument<Boolean>("showChannelName") ?: false // 多屏频道名称显示
                     val userAgent = call.argument<String>("userAgent") ?: "Wget/1.21.3" // User-Agent
                     val showUserAgent = call.argument<Boolean>("showUserAgent") ?: false // 是否显示User-Agent
+                    val volumeNormalization = call.argument<Boolean>("volumeNormalization") ?: false // 音量归一化
+                    
+                    // 播放器 Fragment 初始化时会读取该会话级开关
+                    TvPlayerSessionStore.volumeNormalization = volumeNormalization
                     
                     // 保存showChannelName设置，用于从单屏进入分屏时使用
                     lastShowChannelName = showChannelName
@@ -201,6 +207,17 @@ class MainActivity: FlutterFragmentActivity() {
                     val volume = call.argument<Int>("volume") ?: 100
                     playerFragment?.setVolume(volume)
                     result.success(true)
+                }
+                "setVolumeNormalization" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    TvPlayerSessionStore.volumeNormalization = enabled
+                    playerFragment?.setVolumeNormalization(enabled)
+                    result.success(setMobileVolumeNormalization(enabled))
+                }
+                "setMobileVolumeNormalization" -> {
+                    // Android 手机端（media_kit 播放）的系统音效开关
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    result.success(setMobileVolumeNormalization(enabled))
                 }
                 "getPlaybackState" -> {
                     // 从 NativePlayerFragment 获取状态
@@ -749,8 +766,87 @@ class MainActivity: FlutterFragmentActivity() {
     }
     
     override fun onDestroy() {
+        setMobileVolumeNormalization(false)
         super.onDestroy()
         Log.d(TAG, "onDestroy called")
+    }
+
+    /**
+     * Android 手机/平板（media_kit 播放）的音量归一化：
+     * 挂载系统 DynamicsProcessing（API 28+）做多段压缩 + 限幅。
+     * TV 端走 ExoPlayer 的 LoudnessNormalizerProcessor，此处直接返回。
+     */
+    private fun setMobileVolumeNormalization(enabled: Boolean): Boolean {
+        if (isAndroidTV()) return true
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+        return try {
+            if (!enabled) {
+                mobileDynamicsProcessing?.enabled = false
+                mobileDynamicsProcessing?.release()
+                mobileDynamicsProcessing = null
+                true
+            } else {
+                if (mobileDynamicsProcessing == null) {
+                    val mbc = DynamicsProcessing.Mbc(
+                        /* inUse = */ true,
+                        /* enabled = */ true,
+                        /* bandCount = */ 1
+                    ).apply {
+                        setBand(
+                            0,
+                            DynamicsProcessing.MbcBand(
+                                /* enabled = */ true,
+                                /* cutoffFrequency = */ 20_000f,
+                                /* attackTime = */ 35f,
+                                /* releaseTime = */ 400f,
+                                /* ratio = */ 3.0f,
+                                /* threshold = */ -22f,
+                                /* kneeWidth = */ 6f,
+                                /* noiseGateThreshold = */ -50f,
+                                /* expanderRatio = */ 1.0f,
+                                /* preGain = */ 4f,
+                                /* postGain = */ 2f
+                            )
+                        )
+                    }
+                    val limiter = DynamicsProcessing.Limiter(
+                        /* inUse = */ true,
+                        /* enabled = */ true,
+                        /* linkGroup = */ 0,
+                        /* attackTime = */ 2f,
+                        /* releaseTime = */ 80f,
+                        /* ratio = */ 10f,
+                        /* threshold = */ -1.5f,
+                        /* postGain = */ 0f
+                    )
+                    val config = DynamicsProcessing.Config.Builder(
+                        DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                        /* channelCount = */ 2,
+                        /* preEqInUse = */ false,
+                        /* preEqBandCount = */ 0,
+                        /* mbcInUse = */ true,
+                        /* mbcBandCount = */ 1,
+                        /* postEqInUse = */ false,
+                        /* postEqBandCount = */ 0,
+                        /* limiterInUse = */ true
+                    )
+                        .setMbcAllChannelsTo(mbc)
+                        .setLimiterAllChannelsTo(limiter)
+                        .build()
+                    mobileDynamicsProcessing = DynamicsProcessing(0, 0, config)
+                }
+                mobileDynamicsProcessing?.enabled = true
+                true
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "setMobileVolumeNormalization($enabled) unavailable: ${e.message}")
+            try {
+                mobileDynamicsProcessing?.release()
+            } catch (_: Exception) {
+            }
+            mobileDynamicsProcessing = null
+            false
+        }
     }
     
     private fun isAndroidTV(): Boolean {

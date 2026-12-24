@@ -11,6 +11,9 @@ import '../../../core/models/channel.dart';
 import '../../../core/platform/platform_detector.dart';
 import '../../../core/utils/mpv_error_classifier.dart';
 import '../../../core/utils/stream_reachability.dart';
+import '../../../core/utils/audio_normalizer.dart';
+import '../../../core/utils/audio_track_selector.dart';
+import '../../../core/utils/stream_seekability_detector.dart';
 import '../../../core/services/service_locator.dart';
 import '../../../core/services/channel_test_service.dart';
 import '../../../core/services/log_service.dart';
@@ -133,6 +136,24 @@ class PlayerProvider extends ChangeNotifier {
   // Override duration for catchup playback
   Duration? _overrideDuration;
 
+  // 音量归一化：Windows 走 WASAPI 闭环 AGC（media_kit），Android 手机走系统音效
+  bool _volumeNormalization = false;
+  // 当前施加到 mpv 的线性音量（含增强与归一化），用于反推原始电平
+  double _appliedLinearScale = 1.0;
+  late final WindowsLoudnessController _windowsLoudness =
+      WindowsLoudnessController(
+    isActive: () => _mediaKitPlayer?.state.playing ?? false,
+    getAppliedLinearScale: () => _appliedLinearScale,
+    onGainChanged: (_) => _applyVolume(),
+  );
+
+  // 真实音轨（已过滤 auto/no 哨兵）与当前选中的音轨 id
+  List<AudioTrack> _audioTracks = const [];
+  String? _activeAudioTrackId;
+
+  // 运行时可拖动性探测（区分点播/回放与滚动窗口直播）
+  final StreamSeekabilityTracker _seekability = StreamSeekabilityTracker();
+
   // On Android TV, we use native player via Activity, so don't init any Flutter player
   // On Android phone/tablet and other platforms, use media_kit
   bool get _useNativePlayer => Platform.isAndroid && PlatformDetector.isTV;
@@ -180,38 +201,20 @@ class PlayerProvider extends ChangeNotifier {
   void _markPlayStart(DateTime start) {
     _playStartTimestamp = start;
     _firstFrameReported = false;
+    // 换台/重新起播：重置归一化增益并启用快速适配
+    _windowsLoudness.onStreamChanged();
   }
 
   /// Check if current content is seekable (VOD or replay)
   bool get isSeekable {
-    // 1. 检查直播类型（如果明确是直播，不可拖动）
+    // 回放/时移的覆盖时长总是可拖动
+    if (_overrideDuration != null) return true;
+    // 明确直播频道不可拖动
     if (_currentChannel?.isLive == true) return false;
-
-    // 2. 检查直播类型（如果是点播或回放，可拖动）
-    if (_currentChannel?.isSeekable == true) {
-      // 回放内容（Replay）应该总是 seekable，即使 duration 暂时无效（可能是流加载延迟）
-      // 我们信任 ChannelType.replay
-      if (_currentChannel?.type == ChannelType.replay) {
-        return true;
-      }
-
-      // 但还需要检查 duration 是否有效
-      if (_duration.inSeconds > 0 && _duration.inSeconds <= 86400) {
-        return true;
-      }
-    }
-
-    // 3. 检查 duration（点播内容有明确时长）
-    // 直播流通常 duration 为 0 或超大值
-    if (_duration.inSeconds > 0 && _duration.inSeconds <= 86400) {
-      // 有效时长（1秒到24小时），但要排除直播流
-      if (_currentChannel?.isLive != true) {
-        return true;
-      }
-    }
-
-    // 4. 默认不可拖动（安全起见）
-    return false;
+    // 回放频道即使时长尚未就绪也信任频道类型
+    if (_currentChannel?.type == ChannelType.replay) return true;
+    // 其余场景交给运行时探测：静态 URL 类型 + 时长漂移（滚动直播窗口）
+    return _seekability.isSeekable;
   }
 
   /// Check if should show progress bar based on settings and content
@@ -625,6 +628,9 @@ class PlayerProvider extends ChangeNotifier {
       ),
     );
 
+    // 抬高 mpv 的 volume-max，为归一化增益留出干净余量（Windows 生效）
+    unawaited(AudioNormalizer.configurePlayerHeadroom(_mediaKitPlayer));
+
     // 确定硬件解码模式
     String? hwdecMode;
     if (Platform.isAndroid) {
@@ -715,6 +721,8 @@ class PlayerProvider extends ChangeNotifier {
   /// 3. RTSP 额外给 libmpv 设置带超时的 demuxer-lavf-o（mpv 对 RTSP 不认 network-timeout）。
   Future<void> _guardSocketStream(String realUrl) async {
     _activeStreamUrl = realUrl;
+    // 新流：重置可拖动性探测状态（按频道类型 + 运行时判断）
+    _seekability.reset(channel: _currentChannel, url: realUrl);
     if (!StreamReachability.isSocketStreamUrl(realUrl)) return;
     final reach = await StreamReachability.probeSocketUrl(realUrl);
     if (!reach.reachable) {
@@ -1322,6 +1330,8 @@ class PlayerProvider extends ChangeNotifier {
       } else if (_state == PlayerState.playing) {
         _state = PlayerState.paused;
       }
+      // 归一化只在真正播放时轮询 WASAPI 峰值，暂停/空闲零开销
+      _windowsLoudness.syncPlaybackActive();
       notifyListeners();
     });
 
@@ -1355,6 +1365,7 @@ class PlayerProvider extends ChangeNotifier {
 
     _sub(_mediaKitPlayer!.stream.duration, (dur) {
       _duration = dur;
+      _seekability.onDurationChanged(dur);
       notifyListeners();
     });
 
@@ -1376,6 +1387,27 @@ class PlayerProvider extends ChangeNotifier {
         if (track.w != null && track.h != null) {
           ServiceLocator.log
               .i('视频分辨率: ${track.w}x${track.h}', tag: 'PlayerProvider');
+        }
+      }
+
+      // 过滤 auto/no 哨兵音轨；若默认音轨疑似异常（如 av3a 被误探为低码率 mp3），
+      // 自动切到更健康的音轨，避免起播无声或音频解码报错。
+      final realAudioTracks = AudioTrackSelector.realTracks(tracks.audio);
+      if (AudioTrackSelector.trackListsDiffer(_audioTracks, realAudioTracks)) {
+        _audioTracks = realAudioTracks;
+        final preferred = AudioTrackSelector.selectPreferredTrack(
+          realAudioTracks,
+          activeTrackId: _activeAudioTrackId,
+        );
+        if (preferred != null) {
+          _activeAudioTrackId = preferred.id;
+          unawaited(_mediaKitPlayer!.setAudioTrack(preferred));
+          ServiceLocator.log.w(
+              '检测到异常默认音轨，自动切换到音轨 ${preferred.id} (${AudioTrackSelector.formatTrackDetails(preferred)})',
+              tag: 'PlayerProvider');
+        } else {
+          _activeAudioTrackId =
+              AudioTrackSelector.defaultActiveTrack(realAudioTracks)?.id;
         }
       }
 
@@ -1425,6 +1457,22 @@ class PlayerProvider extends ChangeNotifier {
           ServiceLocator.log.e('>>> 硬件加速错误: $err', tag: 'PlayerProvider');
         } else if (err.toLowerCase().contains('codec')) {
           ServiceLocator.log.e('>>> 解码器错误: $err', tag: 'PlayerProvider');
+        }
+
+        // 音频解码失败时优先换音轨，而不是直接判定整路播放失败
+        if (AudioTrackSelector.isAudioDecodeError(err)) {
+          final fallback = AudioTrackSelector.selectFallbackAfterDecodeError(
+            _audioTracks,
+            failedTrackId: _activeAudioTrackId,
+          );
+          if (fallback != null) {
+            _activeAudioTrackId = fallback.id;
+            unawaited(_mediaKitPlayer!.setAudioTrack(fallback));
+            ServiceLocator.log.w(
+                '音频解码异常，自动回退切换到音轨 ${fallback.id} (${AudioTrackSelector.formatTrackDetails(fallback)})',
+                tag: 'PlayerProvider');
+            return;
+          }
         }
 
         if (_shouldTrySoftwareFallback(err)) {
@@ -2010,6 +2058,8 @@ class PlayerProvider extends ChangeNotifier {
     // 作废进行中的播放流程，避免 stop 之后旧请求继续 open
     _playbackGeneration++;
     _activeStreamUrl = null;
+    _audioTracks = const [];
+    _activeAudioTrackId = null;
     _state = PlayerState.idle;
     _error = null;
     _overrideDuration = null; // Clear override duration
@@ -2079,6 +2129,9 @@ class PlayerProvider extends ChangeNotifier {
     final prefs = ServiceLocator.prefs;
     // 音量增强独立于音量标准化，最终加载
     _volumeBoostDb = prefs.getInt('volume_boost') ?? 0;
+    _volumeNormalization = prefs.getBool('volume_normalization') ?? false;
+    _windowsLoudness.setEnabled(_volumeNormalization && Platform.isWindows);
+    unawaited(AudioNormalizer.setAndroidMobileNormalization(_volumeNormalization));
     _applyVolume();
   }
 
@@ -2087,14 +2140,20 @@ class PlayerProvider extends ChangeNotifier {
     if (_useNativePlayer) return; // TV 端由原生播放器处理
 
     if (_isMuted) {
+      _appliedLinearScale = 0;
       _mediaKitPlayer?.setVolume(0);
       return;
     }
 
     // Convert dB to linear multiplier: multiplier = 10^(dB/20)
     final multiplier = math.pow(10, _volumeBoostDb / 20.0);
-    final effectiveVolume =
-        (_volume * multiplier).clamp(0.0, 2.0); // Allow up to 2x volume
+    // Windows 下叠加归一化增益（其余平台由系统/原生管线处理）
+    final gain = _volumeNormalization && Platform.isWindows
+        ? _windowsLoudness.currentGain
+        : 1.0;
+    final effectiveVolume = (_volume * multiplier * gain)
+        .clamp(0.0, AudioNormalizer.mpvVolumeMax / 100.0);
+    _appliedLinearScale = effectiveVolume;
 
     // media_kit uses 0-100 scale, but can go higher for boost
     _mediaKitPlayer?.setVolume(effectiveVolume * 100);
@@ -2318,6 +2377,7 @@ class PlayerProvider extends ChangeNotifier {
     _videoParamsSubscription = null;
     _debugInfoTimer?.cancel();
     _retryTimer?.cancel();
+    _windowsLoudness.dispose();
     _mediaKitPlayer?.dispose();
     _videoController = null;
     super.dispose();
