@@ -62,15 +62,17 @@ class AppTheme {
 
   // ============ Helper methods to get theme-aware colors ============
   static Color getBackgroundColor(BuildContext context) {
-    return Theme.of(context).brightness == Brightness.dark ? backgroundColorDark : backgroundColorLight;
+    return Theme.of(context).scaffoldBackgroundColor;
   }
 
   static Color getSurfaceColor(BuildContext context) {
-    return Theme.of(context).brightness == Brightness.dark ? surfaceColorDark : surfaceColorLight;
+    return Theme.of(context).colorScheme.surface;
   }
 
   static Color getCardColor(BuildContext context) {
-    return Theme.of(context).brightness == Brightness.dark ? cardColorDark : cardColorLight;
+    final theme = Theme.of(context);
+    return theme.cardTheme.color ??
+        (theme.brightness == Brightness.dark ? cardColorDark : cardColorLight);
   }
 
   static Color getTextPrimary(BuildContext context) {

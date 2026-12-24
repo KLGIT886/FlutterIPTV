@@ -70,34 +70,8 @@ String currentColorSchemeName(BuildContext context, SettingsProvider settings) {
       : manager.getLightScheme(schemeId);
 
   // 返回配色名称
-  switch (scheme.nameKey) {
-    case 'colorSchemeLotus':
-      return strings?.colorSchemeLotus ?? 'Lotus';
-    case 'colorSchemeOcean':
-      return strings?.colorSchemeOcean ?? 'Ocean';
-    case 'colorSchemeForest':
-      return strings?.colorSchemeForest ?? 'Forest';
-    case 'colorSchemeSunset':
-      return strings?.colorSchemeSunset ?? 'Sunset';
-    case 'colorSchemeLavender':
-      return strings?.colorSchemeLavender ?? 'Lavender';
-    case 'colorSchemeMidnight':
-      return strings?.colorSchemeMidnight ?? 'Midnight';
-    case 'colorSchemeLotusLight':
-      return strings?.colorSchemeLotusLight ?? 'Lotus Light';
-    case 'colorSchemeSky':
-      return strings?.colorSchemeSky ?? 'Sky';
-    case 'colorSchemeSpring':
-      return strings?.colorSchemeSpring ?? 'Spring';
-    case 'colorSchemeCoral':
-      return strings?.colorSchemeCoral ?? 'Coral';
-    case 'colorSchemeViolet':
-      return strings?.colorSchemeViolet ?? 'Violet';
-    case 'colorSchemeClassic':
-      return strings?.colorSchemeClassic ?? 'Classic';
-    default:
-      return scheme.id;
-  }
+  final label = strings?.byKey(scheme.nameKey);
+  return (label != null && label.isNotEmpty) ? label : scheme.id;
 }
 
 bool isDarkMode(BuildContext context, SettingsProvider settings) {

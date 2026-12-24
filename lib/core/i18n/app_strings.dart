@@ -174,6 +174,10 @@ class AppStrings {
   String get volumeNormalization => _localizedValues['volumeNormalization']!;
   String get volumeNormalizationSubtitle =>
       _localizedValues['volumeNormalizationSubtitle']!;
+  String get volumeNormalizationEnabled =>
+      _localizedValues['volumeNormalizationEnabled']!;
+  String get volumeNormalizationDisabled =>
+      _localizedValues['volumeNormalizationDisabled']!;
   String get volumeBoost => _localizedValues['volumeBoost']!;
   String get noBoost => _localizedValues['noBoost']!;
   String get checkUpdate => _localizedValues['checkUpdate']!;
@@ -587,6 +591,26 @@ class AppStrings {
   String get apply => _localizedValues['apply']!;
   String get customColorApplied => _localizedValues['customColorApplied']!;
   String get colorSchemeCustom => _localizedValues['colorSchemeCustom']!;
+
+  // 节目时间线
+  String get programmeTimeline => _localizedValues['programmeTimeline']!;
+  String get timelineToday => _localizedValues['timelineToday']!;
+  String get timelineNow => _localizedValues['timelineNow']!;
+  String get timelinePreviousDay => _localizedValues['timelinePreviousDay']!;
+  String get timelineNextDay => _localizedValues['timelineNextDay']!;
+  String get timelineOnNow => _localizedValues['timelineOnNow']!;
+  String get timelineUpcoming => _localizedValues['timelineUpcoming']!;
+  String get timelineAired => _localizedValues['timelineAired']!;
+  String get timelineLive => _localizedValues['timelineLive']!;
+  String get timelineReplay => _localizedValues['timelineReplay']!;
+  String get timelineStartOver => _localizedValues['timelineStartOver']!;
+  String get timelineNoProgrammes => _localizedValues['timelineNoProgrammes']!;
+  String get timelineNoArchive => _localizedValues['timelineNoArchive']!;
+  String get timelineGuideLoadFailed =>
+      _localizedValues['timelineGuideLoadFailed']!;
+
+  /// 按 i18n 键直接取值，用于配色方案等数据驱动的文案
+  String? byKey(String key) => _localizedValues[key];
 
   // Local server web page strings
   String get importPlaylistTitle => _localizedValues['importPlaylistTitle']!;

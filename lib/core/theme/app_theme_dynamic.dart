@@ -23,11 +23,14 @@ extension AppThemeDynamic on AppTheme {
   
   /// 构建黑暗主题（使用配色方案）
   static ThemeData _buildDarkTheme(ColorSchemeData scheme, [String? fontFamily]) {
+    final surfaceColor = scheme.surfaceColor ?? AppTheme.surfaceColorDark;
+    final cardColor = scheme.cardColor ?? AppTheme.cardColorDark;
+
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.dark,
       primaryColor: scheme.primaryColor,
-      scaffoldBackgroundColor: AppTheme.backgroundColorDark,
+      scaffoldBackgroundColor: scheme.backgroundColor ?? AppTheme.backgroundColorDark,
       fontFamily: fontFamily,
       hoverColor: scheme.primaryColor.withOpacity(0.08),
       focusColor: scheme.primaryColor.withOpacity(0.12),
@@ -36,7 +39,7 @@ extension AppThemeDynamic on AppTheme {
       colorScheme: ColorScheme.dark(
         primary: scheme.primaryColor,
         secondary: scheme.secondaryColor,
-        surface: AppTheme.surfaceColorDark,
+        surface: surfaceColor,
         error: AppTheme.errorColor,
         onPrimary: Colors.white,
         onSecondary: Colors.white,
@@ -44,7 +47,7 @@ extension AppThemeDynamic on AppTheme {
         onError: Colors.white,
       ),
       cardTheme: CardThemeData(
-        color: AppTheme.cardColorDark,
+        color: cardColor,
         elevation: 0,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
@@ -62,7 +65,7 @@ extension AppThemeDynamic on AppTheme {
         ),
       ),
       bottomNavigationBarTheme: BottomNavigationBarThemeData(
-        backgroundColor: AppTheme.surfaceColorDark,
+        backgroundColor: surfaceColor,
         selectedItemColor: scheme.primaryColor,
         unselectedItemColor: AppTheme.textMutedDark,
         type: BottomNavigationBarType.fixed,
@@ -135,7 +138,7 @@ extension AppThemeDynamic on AppTheme {
         hintStyle: const TextStyle(color: AppTheme.textMutedDark),
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: AppTheme.cardColorDark,
+        backgroundColor: cardColor,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.radiusLarge)),
         elevation: 8,
         shadowColor: Colors.black54,
@@ -149,7 +152,7 @@ extension AppThemeDynamic on AppTheme {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.radiusSmall)),
       ),
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: AppTheme.cardColorDark,
+        backgroundColor: cardColor,
         contentTextStyle: const TextStyle(color: AppTheme.textPrimaryDark),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.radiusMedium)),
         behavior: SnackBarBehavior.floating,
@@ -173,6 +176,8 @@ extension AppThemeDynamic on AppTheme {
   /// 构建明亮主题（使用配色方案）
   static ThemeData _buildLightTheme(ColorSchemeData scheme, [String? fontFamily]) {
     final bgColor = scheme.backgroundColor ?? AppTheme.backgroundColorLight;
+    final surfaceColor = scheme.surfaceColor ?? AppTheme.surfaceColorLight;
+    final cardColor = scheme.cardColor ?? AppTheme.cardColorLight;
     
     return ThemeData(
       useMaterial3: true,
@@ -187,7 +192,7 @@ extension AppThemeDynamic on AppTheme {
       colorScheme: ColorScheme.light(
         primary: scheme.primaryColor,
         secondary: scheme.secondaryColor,
-        surface: AppTheme.surfaceColorLight,
+        surface: surfaceColor,
         error: AppTheme.errorColor,
         onPrimary: Colors.white,
         onSecondary: Colors.white,
@@ -195,24 +200,24 @@ extension AppThemeDynamic on AppTheme {
         onError: Colors.white,
       ),
       cardTheme: CardThemeData(
-        color: AppTheme.cardColorLight,
+        color: cardColor,
         elevation: 1,
         shadowColor: Colors.black12,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.radiusMedium)),
       ),
-      appBarTheme: const AppBarTheme(
-        backgroundColor: AppTheme.surfaceColorLight,
+      appBarTheme: AppBarTheme(
+        backgroundColor: surfaceColor,
         elevation: 0,
         centerTitle: false,
-        iconTheme: IconThemeData(color: AppTheme.textPrimaryLight),
-        titleTextStyle: TextStyle(
+        iconTheme: const IconThemeData(color: AppTheme.textPrimaryLight),
+        titleTextStyle: const TextStyle(
           color: AppTheme.textPrimaryLight,
           fontSize: 20,
           fontWeight: FontWeight.w600,
         ),
       ),
       bottomNavigationBarTheme: BottomNavigationBarThemeData(
-        backgroundColor: AppTheme.surfaceColorLight,
+        backgroundColor: surfaceColor,
         selectedItemColor: scheme.primaryColor,
         unselectedItemColor: AppTheme.textMutedLight,
         type: BottomNavigationBarType.fixed,
@@ -285,7 +290,7 @@ extension AppThemeDynamic on AppTheme {
         hintStyle: const TextStyle(color: AppTheme.textMutedLight),
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: AppTheme.cardColorLight,
+        backgroundColor: cardColor,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.radiusLarge)),
         elevation: 8,
         shadowColor: Colors.black26,
@@ -299,7 +304,7 @@ extension AppThemeDynamic on AppTheme {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.radiusSmall)),
       ),
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: AppTheme.cardColorLight,
+        backgroundColor: cardColor,
         contentTextStyle: const TextStyle(color: AppTheme.textPrimaryLight),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.radiusMedium)),
         behavior: SnackBarBehavior.floating,
