@@ -319,28 +319,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
         Future.delayed(const Duration(milliseconds: 500), () {
           if (!mounted) return;
 
-          // 获取上次播放状态
-          final isMultiScreenMode = settingsProvider.lastPlayMode == 'multi' &&
-              settingsProvider.hasMultiScreenState;
-          Channel? lastChannel;
-
-          if (settingsProvider.rememberLastChannel &&
-              settingsProvider.lastChannelId != null) {
-            try {
-              lastChannel = channelProvider.channels.firstWhere(
-                (c) => c.id == settingsProvider.lastChannelId,
-              );
-            } catch (_) {
-              // 频道不存在，使用第一个频道
-              lastChannel = channelProvider.channels.isNotEmpty
+          // 获取上次播放状态（优先抗刷新的续播记录）
+          final resolved = _resolveTvPlayback(channelProvider, settingsProvider);
+          final isMultiScreenMode = resolved?.isMultiScreen ?? false;
+          final Channel? lastChannel = resolved?.channel ??
+              (channelProvider.channels.isNotEmpty
                   ? channelProvider.channels.first
-                  : null;
-            }
-          } else {
-            lastChannel = channelProvider.channels.isNotEmpty
-                ? channelProvider.channels.first
-                : null;
-          }
+                  : null);
 
           // 自动触发继续播放
           if (lastChannel != null || isMultiScreenMode) {
@@ -737,6 +722,52 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
     );
   }
 
+  /// 解析上次播放状态：优先使用抗刷新的 TvPlaybackResume（播放列表刷新后自增 ID 会变），
+  /// 缺失时回退到按 ID 记录的分屏/单频道状态。
+  ({
+    bool isMultiScreen,
+    Channel? channel,
+    List<Channel?> screens,
+    List<int> sourceIndexes,
+    int activeIndex,
+  })? _resolveTvPlayback(ChannelProvider provider, SettingsProvider settings) {
+    if (!settings.rememberLastChannel) return null;
+
+    final channels = provider.channels;
+    final saved = settings.tvPlaybackResume;
+    final bool isMultiScreen;
+    final List<Channel?> screens;
+    if (saved != null) {
+      isMultiScreen = saved.isMultiScreen;
+      screens = saved.channels.take(4).map((c) => c?.resolve(channels)).toList();
+    } else {
+      isMultiScreen = settings.hasMultiScreenState;
+      final ids = isMultiScreen
+          ? settings.lastMultiScreenChannels.take(4).toList()
+          : <int?>[settings.lastChannelId];
+      screens = ids
+          .map((id) => id == null ? null : provider.getChannelById(id))
+          .toList();
+    }
+
+    var activeIndex = saved?.activeIndex ?? settings.activeScreenIndex;
+    if (activeIndex < 0 ||
+        activeIndex >= screens.length ||
+        screens[activeIndex] == null) {
+      activeIndex = screens.indexWhere((c) => c != null);
+    }
+    if (activeIndex < 0) return null;
+
+    return (
+      isMultiScreen: isMultiScreen && settings.enableMultiScreen,
+      channel: screens[activeIndex],
+      screens: screens,
+      sourceIndexes:
+          saved?.sourceIndexes ?? settings.lastMultiScreenSourceIndexes,
+      activeIndex: activeIndex,
+    );
+  }
+
   void _continuePlayback(ChannelProvider provider, Channel? lastChannel,
       bool isMultiScreenMode, SettingsProvider settingsProvider) {
     ServiceLocator.log
@@ -842,11 +873,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
     ServiceLocator.log.i('开始恢复分屏播放', tag: 'HomeScreen');
 
     final channels = provider.channels;
-    final multiScreenChannelIds = settingsProvider.lastMultiScreenChannels;
-    final multiScreenSourceIndexes = settingsProvider.lastMultiScreenSourceIndexes;
-    final activeIndex = settingsProvider.activeScreenIndex;
+    final resolved = _resolveTvPlayback(provider, settingsProvider);
+    final matches = resolved?.screens ?? const <Channel?>[];
+    final multiScreenSourceIndexes =
+        resolved?.sourceIndexes ?? settingsProvider.lastMultiScreenSourceIndexes;
+    final activeIndex = resolved?.activeIndex ?? settingsProvider.activeScreenIndex;
 
-    ServiceLocator.log.d('分屏频道ID: $multiScreenChannelIds', tag: 'HomeScreen');
+    ServiceLocator.log.d('分屏频道: ${matches.map((c) => c?.name).toList()}',
+        tag: 'HomeScreen');
     ServiceLocator.log.d('活动屏幕索引: $activeIndex', tag: 'HomeScreen');
 
     // 设置 providers 用于状态保存
@@ -854,23 +888,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
     NativePlayerChannel.setProviders(
         favoritesProvider, provider, settingsProvider);
 
-    // 将频道ID转换为频道索引
+    // 将恢复出的频道转换为当前频道列表中的索引
     final List<int?> restoreScreenChannels = [];
     int initialChannelIndex = 0;
     bool foundFirst = false;
 
-    for (int i = 0; i < multiScreenChannelIds.length; i++) {
-      final channelId = multiScreenChannelIds[i];
-      if (channelId != null) {
-        final index = channels.indexWhere((c) => c.id == channelId);
-        if (index >= 0) {
-          restoreScreenChannels.add(index);
-          if (!foundFirst) {
-            initialChannelIndex = index;
-            foundFirst = true;
-          }
-        } else {
-          restoreScreenChannels.add(null);
+    for (int i = 0; i < 4; i++) {
+      final channel = i < matches.length ? matches[i] : null;
+      if (channel == null) {
+        restoreScreenChannels.add(null);
+        continue;
+      }
+      final index = channels.indexWhere(
+          (c) => identical(c, channel) || (c.id != null && c.id == channel.id));
+      if (index >= 0) {
+        restoreScreenChannels.add(index);
+        if (!foundFirst) {
+          initialChannelIndex = index;
+          foundFirst = true;
         }
       } else {
         restoreScreenChannels.add(null);
@@ -924,13 +959,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
 
       // 恢复每个屏幕的频道（等待所有播放完成）
       final futures = <Future>[];
-      for (int i = 0; i < multiScreenChannelIds.length && i < 4; i++) {
-        final channelId = multiScreenChannelIds[i];
-        if (channelId != null) {
-          final channel = channels.firstWhere(
-            (c) => c.id == channelId,
-            orElse: () => channels.first,
-          );
+      for (int i = 0; i < 4; i++) {
+        final channel = i < matches.length ? matches[i] : null;
+        if (channel != null) {
           final sourceIndex =
               (i < multiScreenSourceIndexes.length ? multiScreenSourceIndexes[i] : 0)
                   .clamp(0, channel.sourceCount - 1);

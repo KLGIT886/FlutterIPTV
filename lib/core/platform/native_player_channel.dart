@@ -1,5 +1,7 @@
 import 'package:flutter/services.dart';
 import 'platform_detector.dart';
+import '../models/channel.dart';
+import '../models/tv_playback_resume.dart';
 import '../services/epg_service.dart';
 import '../../features/favorites/providers/favorites_provider.dart';
 import '../../features/channels/providers/channel_provider.dart';
@@ -214,16 +216,20 @@ class NativePlayerChannel {
       // 将频道索引转换为频道ID
       final channels = _channelProvider!.channels;
       final List<int?> channelIds = [];
+      final List<Channel?> resumeChannels = [];
 
       for (final state in screenStates) {
         if (state == null) {
           channelIds.add(null);
+          resumeChannels.add(null);
         } else {
           final channelIndex = state as int;
           if (channelIndex >= 0 && channelIndex < channels.length) {
             channelIds.add(channels[channelIndex].id);
+            resumeChannels.add(channels[channelIndex]);
           } else {
             channelIds.add(null);
+            resumeChannels.add(null);
           }
         }
       }
@@ -233,6 +239,8 @@ class NativePlayerChannel {
 
       // 保存分屏状态
       _settingsProvider!.saveLastMultiScreen(channelIds, activeIndex);
+      _settingsProvider!.saveTvPlaybackResume(
+          TvPlaybackResume.multi(resumeChannels, const [], activeIndex));
     } catch (e) {
       ServiceLocator.log.d('NativePlayerChannel: _saveMultiScreenState error: $e');
     }
@@ -282,6 +290,8 @@ class NativePlayerChannel {
       if (channelId != null) {
         // 保存单频道播放状态
         _settingsProvider!.saveLastSingleChannel(channelId);
+        _settingsProvider!
+            .saveTvPlaybackResume(TvPlaybackResume.single(channels[channelIndex]));
       }
     } catch (e) {
       ServiceLocator.log.d('NativePlayerChannel: _saveSingleChannelState error: $e');

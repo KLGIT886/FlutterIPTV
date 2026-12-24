@@ -15,6 +15,7 @@ import '../../../core/platform/native_player_channel.dart';
 import '../../../core/platform/windows_pip_channel.dart';
 import '../../../core/platform/windows_fullscreen_native.dart';
 import '../../../core/models/channel.dart';
+import '../../../core/models/tv_playback_resume.dart';
 import '../providers/player_provider.dart';
 import '../../favorites/providers/favorites_provider.dart';
 import '../../channels/providers/channel_provider.dart';
@@ -764,6 +765,14 @@ class _PlayerScreenState extends State<PlayerScreen>
         activeIndex,
         sourceIndexes: sourceIndexes,
       );
+      _settingsProvider!.saveTvPlaybackResume(TvPlaybackResume.multi(
+        [
+          for (int i = 0; i < 4; i++)
+            _multiScreenProvider!.getScreen(i).channel,
+        ],
+        sourceIndexes,
+        activeIndex,
+      ));
       _multiScreenStateSaved = true;
     } catch (e) {
       ServiceLocator.log.d('PlayerScreen: Error saving multi-screen state: $e');
@@ -783,6 +792,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (_settingsProvider != null && _settingsProvider!.rememberLastChannel) {
       // 保存单频道播放状态
       _settingsProvider!.saveLastSingleChannel(channel.id);
+      _settingsProvider!
+          .saveTvPlaybackResume(TvPlaybackResume.single(channel));
     }
   }
 

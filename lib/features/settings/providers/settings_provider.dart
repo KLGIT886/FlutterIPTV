@@ -5,6 +5,7 @@ import '../../../core/services/log_service.dart';
 import '../../../core/services/logo_cache_service.dart';
 import '../../../core/services/local_server_service.dart';
 import '../../../core/constants/github_proxy_presets.dart';
+import '../../../core/models/tv_playback_resume.dart';
 
 class SettingsProvider extends ChangeNotifier {
   // Keys for SharedPreferences
@@ -54,6 +55,8 @@ class SettingsProvider extends ChangeNotifier {
       'last_multi_screen_channels'; // JSON string of channel IDs
   static const String _keyLastMultiScreenSourceIndexes =
       'last_multi_screen_source_indexes'; // comma-separated source indexes
+  static const String _keyTvPlaybackResume =
+      'tv_playback_resume'; // JSON of TvPlaybackResume
   static const String _keyShowMultiScreenChannelName =
       'show_multi_screen_channel_name'; // 多屏播放是否显示频道名称
   static const String _keySeekStepSeconds = 'seek_step_seconds'; // 快进/快退跨度（秒）
@@ -126,6 +129,9 @@ class SettingsProvider extends ChangeNotifier {
   String _lastPlayMode = 'single'; // 上次播放模式：'single' 或 'multi'
   List<int?> _lastMultiScreenChannels = [null, null, null, null]; // 分屏频道ID列表
   List<int> _lastMultiScreenSourceIndexes = [0, 0, 0, 0]; // 分屏源索引列表
+  TvPlaybackResume? _tvPlaybackResume; // 按播放列表+URL记录的上次播放状态（抗列表刷新）
+  String? _encodedTvPlaybackResume;
+  Future<void> _tvPlaybackResumeWrite = Future<void>.value();
   bool _showMultiScreenChannelName = false; // 多屏播放是否显示频道名称（默认关闭）
   int _seekStepSeconds = 10; // 快进/快退跨度（秒），默认10秒
   String _darkColorScheme = 'ocean'; // 黑暗模式配色方案（默认海洋）
@@ -185,6 +191,7 @@ class SettingsProvider extends ChangeNotifier {
   String get lastPlayMode => _lastPlayMode;
   List<int?> get lastMultiScreenChannels => _lastMultiScreenChannels;
   List<int> get lastMultiScreenSourceIndexes => _lastMultiScreenSourceIndexes;
+  TvPlaybackResume? get tvPlaybackResume => _tvPlaybackResume;
   bool get showMultiScreenChannelName => _showMultiScreenChannelName;
   int get seekStepSeconds => _seekStepSeconds;
   String get darkColorScheme => _darkColorScheme;
@@ -250,6 +257,8 @@ class SettingsProvider extends ChangeNotifier {
         prefs.getString(_keyGithubProxy) ?? GithubProxyPresets.defaultProxy);
     _rememberLastChannel = prefs.getBool(_keyRememberLastChannel) ?? true;
     _lastChannelId = prefs.getInt(_keyLastChannelId);
+    _encodedTvPlaybackResume = prefs.getString(_keyTvPlaybackResume);
+    _tvPlaybackResume = TvPlaybackResume.decode(_encodedTvPlaybackResume);
 
     final localeCode = prefs.getString(_keyLocale);
     if (localeCode != null) {
@@ -735,6 +744,29 @@ class SettingsProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 保存抗刷新的播放状态（按播放列表 + URL 记录，播放列表刷新后仍能恢复）
+  Future<void> saveTvPlaybackResume(TvPlaybackResume resume) {
+    if (!_rememberLastChannel) return Future<void>.value();
+    final encoded = resume.encode();
+    if (encoded == _encodedTvPlaybackResume) return _tvPlaybackResumeWrite;
+
+    _tvPlaybackResume = resume;
+    _encodedTvPlaybackResume = encoded;
+    _tvPlaybackResumeWrite = _tvPlaybackResumeWrite.then((_) async {
+      try {
+        if (await ServiceLocator.prefs.setString(_keyTvPlaybackResume, encoded)) {
+          return;
+        }
+        throw StateError('Could not write TV playback resume state');
+      } catch (error) {
+        if (_encodedTvPlaybackResume == encoded) _encodedTvPlaybackResume = null;
+        ServiceLocator.log.e('TV playback resume save failed: $error');
+      }
+    });
+    notifyListeners();
+    return _tvPlaybackResumeWrite;
+  }
+
   /// 保存分屏播放状态
   Future<void> saveLastMultiScreen(List<int?> channelIds, int activeIndex,
       {List<int>? sourceIndexes}) async {
@@ -1031,6 +1063,8 @@ class SettingsProvider extends ChangeNotifier {
     _defaultScreenPosition = 1;
     _activeScreenIndex = 0;
     _lastMultiScreenSourceIndexes = [0, 0, 0, 0];
+    _tvPlaybackResume = null;
+    _encodedTvPlaybackResume = null;
     _darkColorScheme = 'ocean';
     _lightColorScheme = 'sky';
     _fontFamily = 'Arial';
