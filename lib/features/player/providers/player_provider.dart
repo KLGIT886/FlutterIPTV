@@ -10,6 +10,7 @@ import 'dart:math' as math;
 import '../../../core/models/channel.dart';
 import '../../../core/platform/platform_detector.dart';
 import '../../../core/utils/mpv_error_classifier.dart';
+import '../../../core/utils/stream_reachability.dart';
 import '../../../core/services/service_locator.dart';
 import '../../../core/services/channel_test_service.dart';
 import '../../../core/services/log_service.dart';
@@ -30,6 +31,8 @@ enum PlayerState {
 class PlayerProvider extends ChangeNotifier {
   // media_kit player (for all platforms except Android TV)
   Player? _mediaKitPlayer;
+  /// 当前正在打开的流地址，用于识别上一路流迟到的传输层错误。
+  String? _activeStreamUrl;
   VideoController? _videoController;
 
   // Common state
@@ -428,6 +431,8 @@ class PlayerProvider extends ChangeNotifier {
         await _applyDeinterlaceFilter();
         // FCC 流禁用缓存以加速切台；普通流恢复默认缓冲（须在 open 前设置）
         await _applyBufferConfig(realUrl);
+        // RTSP/RTMP 源先做有界 TCP 探测，避免不可达主机卡住后续播放
+        await _guardSocketStream(realUrl);
         await _openSerialized(() async {
           await _mediaKitPlayer?.open(_createMedia(realUrl));
         });
@@ -702,6 +707,29 @@ class PlayerProvider extends ChangeNotifier {
 
   /// 根据源是否 FCC 配置 mpv 缓冲参数（须在 open() 之前调用）
   /// 实现合并到 MpvTuner；单屏路径额外重写 demuxer-lavf-o。
+  /// 套接字流（RTSP/RTMP）前置保护。
+  ///
+  /// 1. 记录当前流地址，供 [StreamReachability.isStaleForeignHostError] 过滤旧流延迟错误；
+  /// 2. RTSP/RTMP 先做有界 TCP 探测，主机不可达直接抛异常交给既有 catch 分支，
+  ///    不再等 OS 级 TCP 超时把后续切台一起拖死；
+  /// 3. RTSP 额外给 libmpv 设置带超时的 demuxer-lavf-o（mpv 对 RTSP 不认 network-timeout）。
+  Future<void> _guardSocketStream(String realUrl) async {
+    _activeStreamUrl = realUrl;
+    if (!StreamReachability.isSocketStreamUrl(realUrl)) return;
+    final reach = await StreamReachability.probeSocketUrl(realUrl);
+    if (!reach.reachable) {
+      ServiceLocator.log.w(
+        '流主机不可达 (${reach.elapsedMs}ms): $realUrl -> ${reach.error}',
+        tag: 'PlayerProvider',
+      );
+      throw StateError('无法连接服务器: ${reach.error ?? "网络不可达"}');
+    }
+    if (StreamReachability.isRtspUrl(realUrl)) {
+      await StreamReachability.configureMpvDemuxerOptions(
+          _mediaKitPlayer, realUrl);
+    }
+  }
+
   Future<void> _applyBufferConfig(String realUrl) => MpvTuner(player,
           logTag: 'PlayerProvider')
       .applyBufferConfig(realUrl, _bufferSize, includeLavfOpts: true);
@@ -1368,6 +1396,13 @@ class PlayerProvider extends ChangeNotifier {
 
     _sub(_mediaKitPlayer!.stream.error, (err) {
       if (err.isNotEmpty) {
+        // 旧流（上一个地址）迟到的传输层错误，不应算到当前频道头上
+        if (StreamReachability.isStaleForeignHostError(err, _activeStreamUrl)) {
+          ServiceLocator.log.d(
+              '忽略旧流延迟错误 (active=$_activeStreamUrl): $err',
+              tag: 'PlayerProvider');
+          return;
+        }
         ServiceLocator.log.e('播放器错误: $err', tag: 'PlayerProvider');
 
         // 滤镜/属性配置类错误不是播放故障：由 MpvTuner 的候选重试与硬件回退处理。
@@ -1824,6 +1859,8 @@ class PlayerProvider extends ChangeNotifier {
         await _applyDeinterlaceFilter();
         // FCC 流禁用缓存以加速切台；普通流恢复默认缓冲（须在 open 前设置）
         await _applyBufferConfig(realUrl);
+        // RTSP/RTMP 源先做有界 TCP 探测，避免不可达主机卡住后续播放
+        await _guardSocketStream(realUrl);
         if (_isStalePlayback(generation)) {
           ServiceLocator.log
               .d('播放请求已过期（open 前），放弃本次播放', tag: 'PlayerProvider');
@@ -1929,6 +1966,8 @@ class PlayerProvider extends ChangeNotifier {
       await _applyDeinterlaceFilter();
       // FCC 流禁用缓存以加速切台；普通流恢复默认缓冲（须在 open 前设置）
       await _applyBufferConfig(realUrl);
+      // RTSP/RTMP 源先做有界 TCP 探测，避免不可达主机卡住后续播放
+      await _guardSocketStream(realUrl);
       await _openSerialized(() async {
           await _mediaKitPlayer?.open(_createMedia(realUrl));
         });
@@ -1970,6 +2009,7 @@ class PlayerProvider extends ChangeNotifier {
   Future<void> stop({bool silent = false}) async {
     // 作废进行中的播放流程，避免 stop 之后旧请求继续 open
     _playbackGeneration++;
+    _activeStreamUrl = null;
     _state = PlayerState.idle;
     _error = null;
     _overrideDuration = null; // Clear override duration
@@ -2228,6 +2268,8 @@ class PlayerProvider extends ChangeNotifier {
         await _applyDeinterlaceFilter();
         // FCC 流禁用缓存以加速切台；普通流恢复默认缓冲（须在 open 前设置）
         await _applyBufferConfig(realUrl);
+        // RTSP/RTMP 源先做有界 TCP 探测，避免不可达主机卡住后续播放
+        await _guardSocketStream(realUrl);
         await _openSerialized(() async {
           await _mediaKitPlayer?.open(_createMedia(realUrl));
         });

@@ -632,7 +632,18 @@ class MultiScreenPlayerFragment : Fragment() {
                 val playStartTime = System.currentTimeMillis()
                 
                 players[screenIndex]?.let { player ->
-                    player.setMediaItem(MediaItem.fromUri(realUrl))
+                    // 无扩展名的 HLS/DASH 源需要显式 MIME，否则 ExoPlayer 会按 Progressive 解析失败
+                    val mimeType = RedirectResolver.detectStreamMimeType(realUrl)
+                    // RTSP 源改走带连接超时的 RtspMediaSource
+                    if (RtspMediaSourceSupport.isRtspUrl(realUrl)) {
+                        player.setMediaSource(
+                            RtspMediaSourceSupport.createMediaSource(realUrl, userAgent)
+                        )
+                    } else {
+                        val itemBuilder = MediaItem.Builder().setUri(realUrl)
+                        if (mimeType != null) itemBuilder.setMimeType(mimeType)
+                        player.setMediaItem(itemBuilder.build())
+                    }
                     player.prepare()
                 }
                 

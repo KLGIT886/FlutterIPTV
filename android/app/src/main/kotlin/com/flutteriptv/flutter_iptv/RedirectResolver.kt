@@ -1,7 +1,9 @@
 package com.flutteriptv.flutter_iptv
 
 import android.util.Log
+import androidx.media3.common.MimeTypes
 import java.net.HttpURLConnection
+import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
@@ -39,6 +41,14 @@ object RedirectResolver {
     // 缓存配置
     private const val CACHE_EXPIRY_MS = 24 * 60 * 60 * 1000L // 24小时
     private val redirectCache = mutableMapOf<String, Pair<String, Long>>()
+
+    /**
+     * 真实地址 -> 探测到的 MIME（如 m3u8/mpd）。
+     *
+     * 单独放一张表，不改动 [resolveRealPlayUrl] 的返回类型：解析 302 时顺手记录响应头/响应体
+     * 推断出的 MIME，播放时由 [detectStreamMimeType] 读取，用于给 ExoPlayer 显式指定类型。
+     */
+    private val mimeCache = ConcurrentHashMap<String, String>()
     
     /**
      * 解析真实播放地址（处理302重定向，带缓存）
@@ -197,6 +207,11 @@ object RedirectResolver {
                 }
             }
             
+            // 探测真实 MIME：无扩展名的 HLS/DASH 源 Content-Type 常是 octet-stream 或 text/plain，
+            // 不显式指定类型时 ExoPlayer 会按 Progressive 解析而直接失败。
+            detectMimeFromConnection(connection, url)?.let { detected ->
+                mimeCache[url] = detected
+            }
             connection.disconnect()
             val totalTime = System.currentTimeMillis() - startTime
             if (depth == 0) {
@@ -245,6 +260,130 @@ object RedirectResolver {
         }
     }
     
+    // ===== 套接字流（RTSP/RTMP）连接探测 =====
+    // 取自上游 FlutterIPTV 的 RedirectResolver：本地原先只做 302 解析，没有连接探测，
+    // 不可达的 RTSP 主机会一直等到系统 TCP 超时才失败，期间切台全部无响应。
+
+    /**
+     * 套接字流可达性探测结果。
+     */
+    data class ProbeResult(
+        val available: Boolean,
+        val url: String,
+        val statusCode: Int,
+        val latencyMs: Long,
+        val reason: String
+    )
+
+    private const val SOCKET_PROBE_TIMEOUT_MS = 2500
+
+    /** 去掉 IPTV 源标签（`$` 之后内容）后的地址。 */
+    private fun cleanStreamUrl(rawUrl: String): String {
+        return rawUrl.split('$').firstOrNull()?.trim().orEmpty()
+    }
+
+    /** 提取 URL 协议（小写），解析失败返回空串。 */
+    private fun extractScheme(url: String): String {
+        val idx = url.indexOf("://")
+        return if (idx <= 0) "" else url.substring(0, idx).lowercase()
+    }
+
+    /** 是否为需要 TCP 探测的套接字流协议（RTSP/RTMP 系列）。 */
+    fun isSocketStreamProtocol(url: String): Boolean {
+        val scheme = extractScheme(cleanStreamUrl(url))
+        return scheme == "rtsp" || scheme == "rtsps" || scheme == "rtmp" || scheme == "rtmps"
+    }
+
+    /**
+     * 以有界超时探测套接字流主机是否可达。
+     *
+     * @param rawUrl 原始播放地址（允许带 `$` 源标签）
+     * @param timeoutMs 连接超时，默认 2500ms
+     */
+    fun checkSocketReachable(
+        rawUrl: String,
+        timeoutMs: Int = SOCKET_PROBE_TIMEOUT_MS
+    ): ProbeResult {
+        val startTime = System.currentTimeMillis()
+        val cleanUrl = cleanStreamUrl(rawUrl)
+        if (cleanUrl.isEmpty()) {
+            return ProbeResult(false, "", 0, 0L, "Empty URL")
+        }
+        val scheme = extractScheme(cleanUrl)
+        return probeSocketStream(cleanUrl, scheme, startTime, timeoutMs)
+    }
+
+    /** 解析套接字流的 host:port，兼容含特殊字符的凭据与 IPv6 字面量。 */
+    private fun extractSocketHostPort(url: String, scheme: String): Pair<String, Int>? {
+        val defaultPort = when (scheme) {
+            "rtmp" -> 1935
+            "rtmps" -> 443
+            "rtsps" -> 322
+            else -> 554
+        }
+        try {
+            val uri = java.net.URI(url)
+            val host = uri.host
+            if (!host.isNullOrBlank()) {
+                val port = if (uri.port > 0) uri.port else defaultPort
+                return host to port
+            }
+        } catch (_: Exception) {
+        }
+
+        val schemeIdx = url.indexOf("://")
+        if (schemeIdx < 0) return null
+        val afterScheme = url.substring(schemeIdx + 3)
+        val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+        if (authority.isEmpty()) return null
+        val hostPort = authority.substringAfterLast('@')
+        if (hostPort.isEmpty()) return null
+
+        return if (hostPort.startsWith("[")) {
+            val closeIdx = hostPort.indexOf(']')
+            if (closeIdx <= 1) return null
+            val host = hostPort.substring(1, closeIdx)
+            val port = if (closeIdx + 1 < hostPort.length && hostPort[closeIdx + 1] == ':') {
+                hostPort.substring(closeIdx + 2).toIntOrNull()?.takeIf { it > 0 } ?: defaultPort
+            } else {
+                defaultPort
+            }
+            host to port
+        } else {
+            val colonIdx = hostPort.lastIndexOf(':')
+            if (colonIdx > 0) {
+                val parsedPort = hostPort.substring(colonIdx + 1).toIntOrNull()
+                if (parsedPort != null && parsedPort > 0) {
+                    hostPort.substring(0, colonIdx) to parsedPort
+                } else {
+                    hostPort to defaultPort
+                }
+            } else {
+                hostPort to defaultPort
+            }
+        }
+    }
+
+    /** 有界 TCP 连接探测；成功返回 TCP OK，失败返回具体原因。 */
+    private fun probeSocketStream(
+        url: String,
+        scheme: String,
+        startTime: Long,
+        timeoutMs: Int = SOCKET_PROBE_TIMEOUT_MS
+    ): ProbeResult {
+        return try {
+            val endpoint = extractSocketHostPort(url, scheme)
+                ?: return ProbeResult(false, url, 0, System.currentTimeMillis() - startTime, "Invalid host")
+            val (host, port) = endpoint
+            java.net.Socket().use { socket ->
+                socket.connect(java.net.InetSocketAddress(host, port), timeoutMs)
+            }
+            ProbeResult(true, url, 200, System.currentTimeMillis() - startTime, "TCP OK")
+        } catch (e: Exception) {
+            ProbeResult(false, url, 0, System.currentTimeMillis() - startTime, e.message ?: "Connect failed")
+        }
+    }
+
     /**
      * 清除指定URL的缓存
      */
@@ -293,5 +432,120 @@ object RedirectResolver {
                 )
             }
         )
+    }
+
+    /**
+     * 从已完成响应的连接推断流 MIME：优先 URL 后缀，其次 Content-Type，
+     * 最后在类型模糊（octet-stream / text/plain / 缺失）时读取响应体开头几个字节。
+     *
+     * 读取的字节只用于嗅探，连接随即断开，播放器会重新发起请求。
+     */
+    private fun detectMimeFromConnection(connection: HttpURLConnection, url: String): String? {
+        detectMimeTypeFromUrl(url)?.let { return it }
+        val contentType = connection.contentType
+        detectMimeTypeFromContentType(contentType)?.let { return it }
+        if (!isAmbiguousContentType(contentType)) return null
+        return try {
+            val buffer = ByteArray(512)
+            val bytesRead = connection.inputStream.use { it.read(buffer) }
+            if (bytesRead <= 0) null else detectMimeTypeFromBody(decodeTextHead(buffer, bytesRead))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** 播放时查询该地址的 MIME（先按后缀，再取探测缓存）。 */
+    fun detectStreamMimeType(url: String): String? {
+        return detectMimeTypeFromUrl(url) ?: mimeCache[url]
+    }
+
+    /** 按 URL 路径后缀判断（.m3u8 / .mpd）。 */
+    fun detectMimeTypeFromUrl(url: String): String? {
+        return try {
+            val path = java.net.URL(url).path.lowercase()
+            when {
+                path.endsWith(".m3u8") -> MimeTypes.APPLICATION_M3U8
+                path.endsWith(".mpd") -> MimeTypes.APPLICATION_MPD
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** 按 Content-Type 响应头判断。 */
+    fun detectMimeTypeFromContentType(contentType: String?): String? {
+        if (contentType.isNullOrBlank()) return null
+        val normalized = contentType.substringBefore(';').trim().lowercase()
+        return when {
+            normalized == "application/x-mpegurl" ||
+                normalized == "application/vnd.apple.mpegurl" ||
+                normalized == "application/vnd.apple.mpegurl.audio" ||
+                normalized == "audio/mpegurl" ||
+                normalized == "audio/x-mpegurl" ||
+                normalized.contains("mpegurl") -> MimeTypes.APPLICATION_M3U8
+            normalized == "application/dash+xml" ||
+                normalized.contains("dash+xml") -> MimeTypes.APPLICATION_MPD
+            else -> null
+        }
+    }
+
+    /** 按响应体开头内容判断（#EXTM3U / <MPD）。 */
+    fun detectMimeTypeFromBody(snippet: String?): String? {
+        if (snippet.isNullOrBlank()) return null
+        val head = snippet.trimStart('\uFEFF', ' ', '\t', '\r', '\n').take(256)
+        return when {
+            head.startsWith("#EXTM3U", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
+            head.contains("<MPD", ignoreCase = true) -> MimeTypes.APPLICATION_MPD
+            else -> null
+        }
+    }
+
+    /** 是否为需要进一步嗅探的模糊类型。 */
+    private fun isAmbiguousContentType(contentType: String?): Boolean {
+        if (contentType.isNullOrBlank()) return true
+        val normalized = contentType.substringBefore(';').trim().lowercase()
+        if (normalized.startsWith("video/") || normalized.startsWith("audio/")) {
+            return false
+        }
+        if (normalized.contains("text/html")) {
+            return false
+        }
+        return normalized == "application/octet-stream" ||
+            normalized == "binary/octet-stream" ||
+            normalized == "text/plain" ||
+            normalized == "text/xml" ||
+            normalized == "application/xml" ||
+            normalized.startsWith("text/") ||
+            normalized.startsWith("application/")
+    }
+
+    /**
+     * 仅当首个非空白字节是 `#` 或 `<` 时才按 UTF-8 解码文本头，
+     * 避免把 MPEG-TS(0x47)/FLV/MP4 之类的二进制载荷当成文本。
+     */
+    private fun decodeTextHead(buffer: ByteArray, bytesRead: Int): String? {
+        var idx = 0
+        if (bytesRead >= 3 &&
+            (buffer[0].toInt() and 0xFF) == 0xEF &&
+            (buffer[1].toInt() and 0xFF) == 0xBB &&
+            (buffer[2].toInt() and 0xFF) == 0xBF
+        ) {
+            idx = 3
+        }
+        while (idx < bytesRead) {
+            val b = buffer[idx].toInt() and 0xFF
+            if (b == ' '.code || b == '\t'.code || b == '\r'.code || b == '\n'.code) {
+                idx++
+            } else {
+                break
+            }
+        }
+        if (idx >= bytesRead) return null
+        val firstChar = buffer[idx].toInt() and 0xFF
+        if (firstChar != '#'.code && firstChar != '<'.code) {
+            return null
+        }
+        return String(buffer, idx, bytesRead - idx, Charsets.UTF_8)
     }
 }

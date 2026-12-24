@@ -306,8 +306,18 @@ class NativePlayerActivity : AppCompatActivity() {
                 NativeLogger.d(TAG, ">>> 开始初始化播放器")
                 val playStartTime = System.currentTimeMillis()
                 
-                val mediaItem = MediaItem.fromUri(realUrl)
-                player?.setMediaItem(mediaItem)
+                // 无扩展名的 HLS/DASH 源需要显式 MIME，否则 ExoPlayer 会按 Progressive 解析失败
+                val mimeType = RedirectResolver.detectStreamMimeType(realUrl)
+                // RTSP 源改走带连接超时的 RtspMediaSource，避免不可达主机把播放线程卡住 1~2 分钟
+                if (RtspMediaSourceSupport.isRtspUrl(realUrl)) {
+                    player?.setMediaSource(
+                        RtspMediaSourceSupport.createMediaSource(realUrl, userAgent)
+                    )
+                } else {
+                    val itemBuilder = MediaItem.Builder().setUri(realUrl)
+                    if (mimeType != null) itemBuilder.setMimeType(mimeType)
+                    player?.setMediaItem(itemBuilder.build())
+                }
                 player?.prepare()
                 
                 val playTime = System.currentTimeMillis() - playStartTime

@@ -12,6 +12,7 @@ import '../../../core/models/channel.dart';
 import '../../../core/services/service_locator.dart';
 import '../../../core/services/log_service.dart';
 import '../../../core/utils/mpv_error_classifier.dart';
+import '../../../core/utils/stream_reachability.dart';
 import '../../settings/providers/settings_provider.dart';
 
 /// 单个屏幕的播放器状态
@@ -25,6 +26,8 @@ class ScreenPlayerState {
   bool isSoftwareDecoding = false;
   bool softwareFallbackAttempted = false;
   String hwdecMode = 'auto-safe';
+  /// 该屏当前正在打开的流地址，用于识别上一路流迟到的传输层错误。
+  String? activeStreamUrl;
   Duration position = Duration.zero;
   Duration duration = Duration.zero;
   
@@ -281,6 +284,24 @@ class MultiScreenProvider extends ChangeNotifier {
       // FCC 流禁用缓存以加速切台；普通流恢复默认缓冲（须在 open 前设置）
       await _applyBufferConfig(screen.player!, realUrl);
 
+      // RTSP/RTMP 源先做有界 TCP 探测：主机不可达直接按播放失败处理（交给 catch 换源），
+      // 避免 OS 级 TCP 超时把该屏和后续换台一起卡住。
+      screen.activeStreamUrl = realUrl;
+      if (StreamReachability.isSocketStreamUrl(realUrl)) {
+        final reach = await StreamReachability.probeSocketUrl(realUrl);
+        if (!reach.reachable) {
+          ServiceLocator.log.w(
+              'MultiScreenProvider: 屏幕$screenIndex 流主机不可达 (${reach.elapsedMs}ms): '
+              '$realUrl -> ${reach.error}',
+              tag: 'MultiScreenProvider');
+          throw StateError('无法连接服务器: ${reach.error ?? "网络不可达"}');
+        }
+        if (StreamReachability.isRtspUrl(realUrl)) {
+          await StreamReachability.configureMpvDemuxerOptions(
+              screen.player, realUrl);
+        }
+      }
+
       // User-Agent 已通过全局 mpv 属性 http-header-fields 设置（见
       // _createPlayerForScreen），此处直接 loadfile，避免临时播放列表文件。
       await screen.player!.open(Media(realUrl));
@@ -386,6 +407,15 @@ class MultiScreenProvider extends ChangeNotifier {
     // 监听错误
     player.stream.error.listen((error) async {
       if (error.isNotEmpty) {
+        // 旧流（上一个地址）迟到的传输层错误，不应算到当前频道头上
+        if (StreamReachability.isStaleForeignHostError(
+            error, screen.activeStreamUrl)) {
+          ServiceLocator.log.d(
+              'MultiScreenProvider: Screen $screenIndex 忽略旧流延迟错误 '
+              '(active=${screen.activeStreamUrl}): $error',
+              tag: 'MultiScreenProvider');
+          return;
+        }
         ServiceLocator.log.d('MultiScreenProvider: Screen $screenIndex error=$error');
 
         // 滤镜/属性配置类错误不是播放故障：由 _applyDeinterlaceFilter 的候选重试
