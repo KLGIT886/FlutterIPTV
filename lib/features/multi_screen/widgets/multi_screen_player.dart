@@ -16,6 +16,8 @@ import '../providers/multi_screen_provider.dart';
 import '../../settings/providers/settings_provider.dart';
 import '../../channels/providers/channel_provider.dart';
 import 'multi_screen_channel_name_overlay.dart';
+import '../../player/widgets/audio_track_selector_section.dart';
+import '../../../core/utils/audio_track_selector.dart';
 import 'multi_screen_top_bar.dart';
 
 part 'multi_screen_channel_selector.dart';
@@ -408,10 +410,102 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
                   ),
                 ),
               ],
+              if (screen.audioTracks.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                SizedBox(
+                  height: 36,
+                  width: 36,
+                  child: FilledButton.tonal(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.white.withOpacity(0.14),
+                      foregroundColor: Colors.white,
+                      padding: EdgeInsets.zero,
+                    ),
+                    onPressed: () => _showScreenAudioTrackSheet(context, index),
+                    child: const Icon(Icons.audiotrack_rounded, size: 20),
+                  ),
+                ),
+              ],
             ],
           ),
         ],
       ),
+    );
+  }
+
+  /// 分屏单格的音轨选择面板
+  void _showScreenAudioTrackSheet(BuildContext context, int screenIndex) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: AppTheme.getSurfaceColor(context),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) {
+        return Consumer<MultiScreenProvider>(
+          builder: (context, provider, _) {
+            final screen = provider.getScreen(screenIndex);
+            final activeTrack = screen.audioTracks.isEmpty
+                ? null
+                : screen.audioTracks.firstWhere(
+                    (track) => track.id == screen.activeAudioTrackId,
+                    orElse: () =>
+                        AudioTrackSelector.defaultActiveTrack(
+                          screen.audioTracks,
+                        ) ??
+                        screen.audioTracks.first,
+                  );
+            return SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          screen.channel?.name ??
+                              (AppStrings.of(context)?.audioTrack ?? '音轨选择'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: AppTheme.getTextPrimary(context),
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.of(sheetContext).pop(),
+                        icon: Icon(
+                          Icons.close_rounded,
+                          color: AppTheme.getTextSecondary(context),
+                          size: 20,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  AudioTrackSelectorSection(
+                    audioTracks: screen.audioTracks,
+                    selectedTrack: screen.selectedAudioTrack,
+                    activeTrack: activeTrack,
+                    isAutoSelectedHealthy:
+                        screen.autoSelectedHealthyAudioTrack,
+                    onSelectTrack: (track) => provider.setAudioTrackForScreen(
+                      screenIndex,
+                      track,
+                      userInitiated: true,
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
     );
   }
 

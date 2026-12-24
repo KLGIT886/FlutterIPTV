@@ -12,6 +12,7 @@ import '../../../core/models/channel.dart';
 import '../../../core/services/service_locator.dart';
 import '../../../core/services/log_service.dart';
 import '../../../core/utils/mpv_error_classifier.dart';
+import '../../../core/utils/audio_track_selector.dart';
 import '../../../core/utils/stream_reachability.dart';
 import '../../settings/providers/settings_provider.dart';
 
@@ -38,6 +39,14 @@ class ScreenPlayerState {
   double fps = 0;
   double networkSpeed = 0;
 
+  // 音轨状态
+  List<AudioTrack> audioTracks = const [];
+  AudioTrack selectedAudioTrack = AudioTrack.auto();
+  String? activeAudioTrackId;
+  bool userSelectedAudioTrack = false;
+  bool autoSelectedHealthyAudioTrack = false;
+  bool audioDecodeFallbackAttempted = false;
+
   // 去交错检测状态（按播放器独立跟踪）
   StreamSubscription<VideoParams>? videoParamsSubscription;
   bool deinterlaceConfigured = false;
@@ -59,6 +68,13 @@ class ScreenPlayerState {
     videoController = null;
     channel = null;
     isPlaying = false;
+    // 重置音轨状态，避免复用该屏时残留上一路的轨道
+    audioTracks = const [];
+    selectedAudioTrack = AudioTrack.auto();
+    activeAudioTrackId = null;
+    userSelectedAudioTrack = false;
+    autoSelectedHealthyAudioTrack = false;
+    audioDecodeFallbackAttempted = false;
   }
 }
 
@@ -97,6 +113,37 @@ class MultiScreenProvider extends ChangeNotifier {
     _volume = volume;
     _volumeBoostDb = volumeBoostDb;
     _applyVolumeToActiveScreen();
+  }
+
+  /// 切换指定屏幕的音轨。[userInitiated] 为 true 表示来自该屏的音轨面板。
+  Future<void> setAudioTrackForScreen(
+    int screenIndex,
+    AudioTrack track, {
+    bool userInitiated = true,
+  }) async {
+    if (screenIndex < 0 || screenIndex >= _screens.length) return;
+    final screen = _screens[screenIndex];
+    final player = screen.player;
+    if (player == null) return;
+
+    if (userInitiated) {
+      screen.userSelectedAudioTrack = true;
+      screen.autoSelectedHealthyAudioTrack = false;
+    }
+    screen.selectedAudioTrack = track;
+    screen.activeAudioTrackId = AudioTrackSelector.isRealTrack(track)
+        ? track.id
+        : AudioTrackSelector.defaultActiveTrack(screen.audioTracks)?.id;
+    notifyListeners();
+
+    try {
+      await player.setAudioTrack(track);
+    } catch (error) {
+      ServiceLocator.log.w(
+        'MultiScreen[$screenIndex]: 切换音轨失败 (${track.id}): $error',
+        tag: 'MultiScreenProvider',
+      );
+    }
   }
 
   void updatePlaybackConfig({
@@ -240,6 +287,13 @@ class MultiScreenProvider extends ChangeNotifier {
     screen.channel = channel;
     screen.position = Duration.zero;
     screen.duration = Duration.zero;
+    // 换台重置音轨状态：新流的轨道列表会通过 stream.tracks 事件重新填充
+    screen.audioTracks = const [];
+    screen.selectedAudioTrack = AudioTrack.auto();
+    screen.activeAudioTrackId = null;
+    screen.userSelectedAudioTrack = false;
+    screen.autoSelectedHealthyAudioTrack = false;
+    screen.audioDecodeFallbackAttempted = false;
     notifyListeners();
     
     try {
@@ -402,6 +456,43 @@ class MultiScreenProvider extends ChangeNotifier {
             'MultiScreen MPV log [screen $screenIndex]: ${log.text}',
             tag: 'MultiScreenProvider');
       }
+    });
+
+    // 监听音轨列表：刷新候选、记录当前生效轨道，并自动优选疑似异常的默认音轨
+    player.stream.tracks.listen((tracks) {
+      final nextAudioTracks = AudioTrackSelector.realTracks(tracks.audio);
+      final tracksChanged = AudioTrackSelector.trackListsDiffer(
+          screen.audioTracks, nextAudioTracks);
+      screen.audioTracks = nextAudioTracks;
+
+      final nextActiveId =
+          AudioTrackSelector.isRealTrack(screen.selectedAudioTrack) &&
+                  nextAudioTracks
+                      .any((t) => t.id == screen.selectedAudioTrack.id)
+              ? screen.selectedAudioTrack.id
+              : AudioTrackSelector.defaultActiveTrack(nextAudioTracks)?.id;
+      final activeChanged = nextActiveId != screen.activeAudioTrackId;
+      screen.activeAudioTrackId = nextActiveId;
+
+      if (!screen.userSelectedAudioTrack &&
+          !screen.autoSelectedHealthyAudioTrack) {
+        final preferred = AudioTrackSelector.selectPreferredTrack(
+          nextAudioTracks,
+          currentTrack: screen.selectedAudioTrack,
+          activeTrackId: screen.activeAudioTrackId,
+        );
+        if (preferred != null) {
+          screen.autoSelectedHealthyAudioTrack = true;
+          ServiceLocator.log.i(
+            'MultiScreen[$screenIndex]: 检测到异常默认音轨，自动切换到音轨 ${preferred.id}',
+            tag: 'MultiScreenProvider',
+          );
+          unawaited(setAudioTrackForScreen(screenIndex, preferred,
+              userInitiated: false));
+        }
+      }
+
+      if (tracksChanged || activeChanged) notifyListeners();
     });
 
     // 监听错误
