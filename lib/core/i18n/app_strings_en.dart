@@ -50,6 +50,10 @@ part of 'app_strings.dart';
     'addFavorites': 'Add to Favorites',
     'channelInfo': 'Channel Info',
     'playback': 'Playback',
+    'launchOnBoot': 'Open app on TV boot',
+    'launchOnBootSubtitle':
+        'Try to open Lotus IPTV after a full TV startup if the device allows it',
+    'launchOnBootFailed': 'Could not change the launch on boot setting',
     'autoPlay': 'Auto-play on Startup',
     'autoPlaySubtitle':
         'Automatically continue playing last watched content when app starts',

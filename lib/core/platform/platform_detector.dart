@@ -106,6 +106,32 @@ class PlatformDetector {
       return false;
     }
   }
+
+  /// 读取「开机时打开应用」开关（仅 Android TV 有效，其他平台返回 null）
+  static Future<bool?> getLaunchOnBoot() async {
+    if (!isTV || !isAndroid) return null;
+    try {
+      return await _channel.invokeMethod<bool>('getLaunchOnBoot');
+    } catch (e) {
+      ServiceLocator.log.d('PlatformDetector: getLaunchOnBoot error: $e');
+      return null;
+    }
+  }
+
+  /// 设置「开机时打开应用」（仅 Android TV 有效）
+  static Future<bool> setLaunchOnBoot(bool enabled) async {
+    if (!isTV || !isAndroid) return false;
+    try {
+      final result = await _channel
+          .invokeMethod<bool>('setLaunchOnBoot', {'enabled': enabled});
+      ServiceLocator.log
+          .d('PlatformDetector: setLaunchOnBoot($enabled) result: $result');
+      return result ?? false;
+    } catch (e) {
+      ServiceLocator.log.d('PlatformDetector: setLaunchOnBoot error: $e');
+      return false;
+    }
+  }
 }
 
 enum PlatformType {

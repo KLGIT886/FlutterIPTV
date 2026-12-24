@@ -9,6 +9,67 @@ import '../widgets/settings_tiles.dart';
 import '../widgets/settings_dialogs.dart';
 import '../widgets/settings_playback_labels.dart';
 
+  /// 「开机时打开应用」开关（仅 Android TV）。
+  ///
+  /// 原生侧通过动态启用/禁用 TvBootReceiver 组件实现，状态不存在 SharedPreferences 里，
+  /// 因此每次构建时读取一次组件当前状态。
+  StatefulWidget buildLaunchOnBootTile() => const _LaunchOnBootTile();
+
+class _LaunchOnBootTile extends StatefulWidget {
+  const _LaunchOnBootTile();
+
+  @override
+  State<_LaunchOnBootTile> createState() => _LaunchOnBootTileState();
+}
+
+class _LaunchOnBootTileState extends State<_LaunchOnBootTile> {
+  bool _value = false;
+  bool _supported = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final current = await PlatformDetector.getLaunchOnBoot();
+    if (!mounted) return;
+    setState(() {
+      _supported = current != null;
+      _value = current ?? false;
+    });
+  }
+
+  Future<void> _toggle(bool value) async {
+    final ok = await PlatformDetector.setLaunchOnBoot(value);
+    if (!mounted) return;
+    if (!ok) {
+      showSuccess(
+        context,
+        AppStrings.of(context)?.launchOnBootFailed ??
+            'Could not change the launch on boot setting',
+      );
+      return;
+    }
+    setState(() => _value = value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_supported) return const SizedBox.shrink();
+    return buildSwitchTile(
+      context,
+      title: AppStrings.of(context)?.launchOnBoot ?? 'Open app on TV boot',
+      subtitle: AppStrings.of(context)?.launchOnBootSubtitle ??
+          'Try to open Lotus IPTV after a full TV startup if the device allows it',
+      icon: Icons.power_settings_new_rounded,
+      value: _value,
+      onChanged: _toggle,
+    );
+  }
+}
+
   /// 播放设置区块（Windows 硬解 / Android 移动 / Android TV / 其他平台分支）
   Widget buildPlaybackSection(
     BuildContext context,
@@ -212,6 +273,8 @@ import '../widgets/settings_playback_labels.dart';
               );
             },
           ),
+          buildDivider(),
+          buildLaunchOnBootTile(),
         ] else ...[
           buildDivider(),
           buildSwitchTile(

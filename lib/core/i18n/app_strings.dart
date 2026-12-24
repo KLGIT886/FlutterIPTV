@@ -65,6 +65,9 @@ class AppStrings {
   String get addFavorites => _localizedValues['addFavorites']!;
   String get channelInfo => _localizedValues['channelInfo']!;
   String get playback => _localizedValues['playback']!;
+  String get launchOnBoot => _localizedValues['launchOnBoot']!;
+  String get launchOnBootSubtitle => _localizedValues['launchOnBootSubtitle']!;
+  String get launchOnBootFailed => _localizedValues['launchOnBootFailed']!;
   String get autoPlay => _localizedValues['autoPlay']!;
   String get autoPlaySubtitle => _localizedValues['autoPlaySubtitle']!;
   String get hardwareDecoding => _localizedValues['hardwareDecoding']!;
