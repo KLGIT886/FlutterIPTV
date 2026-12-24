@@ -6,6 +6,7 @@ import '../theme/app_theme.dart';
 import '../platform/platform_detector.dart';
 import '../i18n/app_strings.dart';
 import '../models/channel.dart';
+import '../navigation/app_router.dart';
 import '../services/service_locator.dart';
 import 'tv_focusable.dart';
 import 'channel_logo_widget.dart';
@@ -455,6 +456,33 @@ class _ChannelCardState extends State<ChannelCard> {
               ),
             ),
             const SizedBox(height: 8),
+            // 节目时间线
+            TVFocusable(
+              onSelect: () {
+                Navigator.pop(ctx);
+                Navigator.of(ctx).pushNamed(AppRouter.epg, arguments: {
+                  'channelId': widget.channel?.id,
+                });
+              },
+              builder: (context, isFocused, child) {
+                return Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+                  decoration: BoxDecoration(
+                    color: isFocused ? AppTheme.getPrimaryColor(context) : AppTheme.getCardColor(context),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: child,
+                );
+              },
+              child: Row(
+                children: [
+                  const Icon(Icons.timeline_rounded, color: Colors.white, size: 20),
+                  const SizedBox(width: 12),
+                  Text(strings?.programmeTimeline ?? 'Programme timeline', style: const TextStyle(color: Colors.white, fontSize: 14)),
+                ],
+              ),
+            ),
             // 测试频道
             if (widget.onTest != null)
               TVFocusable(

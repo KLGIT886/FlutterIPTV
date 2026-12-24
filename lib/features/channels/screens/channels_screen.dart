@@ -13,6 +13,7 @@ import '../../../core/i18n/app_strings.dart';
 import '../../../core/services/channel_test_service.dart';
 import '../../../core/services/service_locator.dart';
 import '../../../core/models/channel.dart';
+import '../../../core/navigation/app_router.dart';
 import '../../../core/utils/card_size_calculator.dart';
 import '../../../core/utils/throttled_state_mixin.dart'; // ✅ 导入节流 mixin
 
