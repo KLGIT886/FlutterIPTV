@@ -150,6 +150,10 @@ class PlayerProvider extends ChangeNotifier {
   // 真实音轨（已过滤 auto/no 哨兵）与当前选中的音轨 id
   List<AudioTrack> _audioTracks = const [];
   String? _activeAudioTrackId;
+  // 用户在音轨面板里显式选择的轨道（默认 auto，交给播放器自己挑）
+  AudioTrack _selectedAudioTrack = AudioTrack.auto();
+  // 自动优选命中健康轨道时为 true，音轨面板据此显示「已自动优选」
+  bool _autoSelectedHealthyAudioTrack = false;
 
   // 运行时可拖动性探测（区分点播/回放与滚动窗口直播）
   final StreamSeekabilityTracker _seekability = StreamSeekabilityTracker();
@@ -176,6 +180,45 @@ class PlayerProvider extends ChangeNotifier {
 
   double get volume => _volume;
   bool get isMuted => _isMuted;
+
+  // 音轨：候选列表、用户选择项、实际生效轨道与自动优选状态
+  List<AudioTrack> get audioTracks => List.unmodifiable(_audioTracks);
+  AudioTrack get selectedAudioTrack => _selectedAudioTrack;
+  String? get activeAudioTrackId => _activeAudioTrackId;
+  bool get isAutoSelectedHealthyAudioTrack => _autoSelectedHealthyAudioTrack;
+
+  /// 实际生效的音轨：用户显式选择时用选择项，否则取播放器报告的默认轨道。
+  AudioTrack? get activeAudioTrack {
+    if (_audioTracks.isEmpty) return null;
+    final targetId = AudioTrackSelector.isRealTrack(_selectedAudioTrack)
+        ? _selectedAudioTrack.id
+        : _activeAudioTrackId;
+    if (targetId != null) {
+      for (final track in _audioTracks) {
+        if (track.id == targetId) return track;
+      }
+    }
+    return AudioTrackSelector.defaultActiveTrack(_audioTracks);
+  }
+
+  /// 切换音轨。[userInitiated] 为 true 表示来自音轨选择面板。
+  Future<void> setAudioTrack(AudioTrack track,
+      {bool userInitiated = false}) async {
+    _selectedAudioTrack = track;
+    if (AudioTrackSelector.isRealTrack(track)) {
+      _activeAudioTrackId = track.id;
+    }
+    if (userInitiated) {
+      _autoSelectedHealthyAudioTrack = false;
+    }
+    try {
+      await _mediaKitPlayer?.setAudioTrack(track);
+    } catch (error) {
+      ServiceLocator.log.w('切换音轨失败: $error', tag: 'PlayerProvider');
+    }
+    notifyListeners();
+  }
+
   double get playbackSpeed => _playbackSpeed;
   bool get isFullscreen => _isFullscreen;
   bool get controlsVisible => _controlsVisible;
@@ -1393,6 +1436,12 @@ class PlayerProvider extends ChangeNotifier {
       // 过滤 auto/no 哨兵音轨；若默认音轨疑似异常（如 av3a 被误探为低码率 mp3），
       // 自动切到更健康的音轨，避免起播无声或音频解码报错。
       final realAudioTracks = AudioTrackSelector.realTracks(tracks.audio);
+      // 用户显式选过的音轨在新流里不存在时，退回自动，避免面板停留在幽灵项
+      if (AudioTrackSelector.isRealTrack(_selectedAudioTrack) &&
+          !realAudioTracks.any((t) => t.id == _selectedAudioTrack.id)) {
+        _selectedAudioTrack = AudioTrack.auto();
+        _autoSelectedHealthyAudioTrack = false;
+      }
       if (AudioTrackSelector.trackListsDiffer(_audioTracks, realAudioTracks)) {
         _audioTracks = realAudioTracks;
         final preferred = AudioTrackSelector.selectPreferredTrack(
@@ -1402,6 +1451,8 @@ class PlayerProvider extends ChangeNotifier {
         if (preferred != null) {
           _activeAudioTrackId = preferred.id;
           unawaited(_mediaKitPlayer!.setAudioTrack(preferred));
+          _autoSelectedHealthyAudioTrack =
+              !AudioTrackSelector.isRealTrack(_selectedAudioTrack);
           ServiceLocator.log.w(
               '检测到异常默认音轨，自动切换到音轨 ${preferred.id} (${AudioTrackSelector.formatTrackDetails(preferred)})',
               tag: 'PlayerProvider');
@@ -2060,6 +2111,8 @@ class PlayerProvider extends ChangeNotifier {
     _activeStreamUrl = null;
     _audioTracks = const [];
     _activeAudioTrackId = null;
+    _selectedAudioTrack = AudioTrack.auto();
+    _autoSelectedHealthyAudioTrack = false;
     _state = PlayerState.idle;
     _error = null;
     _overrideDuration = null; // Clear override duration

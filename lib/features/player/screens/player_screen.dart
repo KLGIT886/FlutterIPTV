@@ -30,6 +30,7 @@ import '../widgets/player_top_bar.dart';
 import '../widgets/player_bottom_controls.dart';
 import '../widgets/player_info_overlay.dart';
 import '../widgets/interactive_epg_widget.dart';
+import '../widgets/audio_track_selector_section.dart';
 import '../utils/catchup_url_builder.dart';
 import '../../../core/services/epg_service.dart';
 
@@ -2005,7 +2006,7 @@ PlayerTopBar(
       builder: (context) {
         return Consumer<PlayerProvider>(
           builder: (context, provider, _) {
-            return Padding(
+            return SingleChildScrollView(
               padding: const EdgeInsets.all(24),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -2048,6 +2049,19 @@ PlayerTopBar(
                         ),
                       );
                     }).toList(),
+                  ),
+
+                  const SizedBox(height: 24),
+
+                  // 音轨手动选择（与自动优选状态联动）
+                  AudioTrackSelectorSection(
+                    audioTracks: provider.audioTracks,
+                    selectedTrack: provider.selectedAudioTrack,
+                    activeTrack: provider.activeAudioTrack,
+                    isAutoSelectedHealthy:
+                        provider.isAutoSelectedHealthyAudioTrack,
+                    onSelectTrack: (track) =>
+                        provider.setAudioTrack(track, userInitiated: true),
                   ),
 
                   const SizedBox(height: 24),

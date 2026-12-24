@@ -594,7 +594,16 @@ class AppStrings {
 
   // 节目时间线
   String get programmeTimeline => _localizedValues['programmeTimeline']!;
-  String get timelineToday => _localizedValues['timelineToday']!;
+
+  // 音轨选择
+  String get audioTrack => _localizedValues['audioTrack']!;
+  String get audioTrackAuto => _localizedValues['audioTrackAuto']!;
+  String get audioTrackItem => _localizedValues['audioTrackItem']!;
+  String get noAudioTracks => _localizedValues['noAudioTracks']!;
+  String get audioTrackAutoSelected =>
+      _localizedValues['audioTrackAutoSelected']!;
+  String get audioTrackAbnormal => _localizedValues['audioTrackAbnormal']!;
+  String get audioTrackCurrent => _localizedValues['audioTrackCurrent']!;  String get timelineToday => _localizedValues['timelineToday']!;
   String get timelineNow => _localizedValues['timelineNow']!;
   String get timelinePreviousDay => _localizedValues['timelinePreviousDay']!;
   String get timelineNextDay => _localizedValues['timelineNextDay']!;
