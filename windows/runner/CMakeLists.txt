@@ -21,6 +21,11 @@ add_executable(${BINARY_NAME} WIN32
 # that need different build settings.
 apply_standard_settings(${BINARY_NAME})
 
+# 多进程编译：msbuild 默认不并行编译同一工程内的源文件，且 Flutter 调用
+# cmake --build 时不传 --parallel，因此这里显式开 /MP，让 runner 的多个 .cpp
+# 并发编译。/MP 与 /W4 /WX、NOMINMAX、cxx_std_17 均无冲突。
+target_compile_options(${BINARY_NAME} PRIVATE "/MP")
+
 # Add preprocessor definitions for the build version.
 target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION=\"${FLUTTER_VERSION}\"")
 target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_MAJOR=${FLUTTER_VERSION_MAJOR}")
