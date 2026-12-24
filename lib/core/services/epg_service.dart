@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import './service_locator.dart';
 import './epg_program.dart';
 import './epg_xmltv_parser.dart';
+import '../utils/epg_channel_matcher.dart';
 
 // 保持向后兼容：原先各 UI 文件从 epg_service.dart 引用 EpgProgram，
 // 现模型已迁至 epg_program.dart，这里再导出以免改动所有调用点的 import。
@@ -241,7 +242,13 @@ class EpgService {
     // 因此这里必须用同样的规范化后再比较，否则 'hunanstv' 永远匹配不到 'HUNANSTV'，
     // 只能退化到名称索引；当 XMLTV 只有 <programme> 而没有 <channel> 节点时
     // _nameIndex 为空，会直接导致该频道永远显示"暂无节目单"。
-    if (channelId != null && channelId.isNotEmpty) {
+    //
+    // 纯数字 id 不参与直查：部分 XMLTV 源（如 erw）用顺序数字当频道 id，
+    // 极易与播放列表里无关的数字 tvg-id 撞车，命中后会静默显示**别的频道**的
+    // 节目单，比"暂无节目单"更难排查。
+    if (channelId != null &&
+        channelId.isNotEmpty &&
+        !EpgChannelMatcher.isPureNumericId(channelId)) {
       final normalizedId = normalizeChannelName(channelId);
       if (_programs.containsKey(normalizedId)) {
         _lookupCache[cacheKey] = normalizedId;
@@ -249,18 +256,26 @@ class EpgService {
       }
     }
 
-    // 用频道名称索引快速查找
+    // 用频道名称索引查找
     if (channelName != null && channelName.isNotEmpty) {
-      final normalizedName = _normalizeName(channelName);
+      // 逐级放宽候选键：严格归一 → 剥括号 → 剥 4K/8K 后缀 → 去"台/频道"后缀 →
+      // BRTV/BTV 补"北京" → 剥品牌前缀（NewTV/SiTV/咪咕…）→ CCTV 专业频道去前缀 →
+      // 卫视去后缀（凤凰除外）→ 交叉别名（CCTVNEWS↔CGTN、CCTV9↔CCTV纪录…）。
+      for (final candidate
+          in EpgChannelMatcher.buildLookupCandidates(channelName)) {
+        final foundId = _findNameIndexId(candidate);
+        if (foundId != null) {
+          _lookupCache[cacheKey] = foundId;
+          return _programs[foundId];
+        }
+      }
 
-      // 4K/8K 频道回落策略：先用含分辨率后缀的名字精确匹配自有节目单
-      // （如 BEIJINGSTV4K / CCTV4K），若该频道无任一候选有节目数据，
-      // 再回落到剥掉分辨率后缀的标清版本（BEIJINGSTV / CCTV4），
-      // 避免 4K 源缺节目单时空白。其他频道不触发回落。
-      String? foundId = _findNameIndexId(normalizedName);
+      // 兼容旧行为：历史索引键来自 normalizeChannelName（与匹配器规则不同），
+      // 再按旧规则试一次，避免已建立的数据失配。
+      final normalizedName = _normalizeName(channelName);
+      var foundId = _findNameIndexId(normalizedName);
       if (foundId == null) {
-        final fallbackName =
-            _stripResolutionSuffix(normalizedName);
+        final fallbackName = _stripResolutionSuffix(normalizedName);
         if (fallbackName != normalizedName) {
           foundId = _findNameIndexId(fallbackName);
         }
@@ -271,8 +286,10 @@ class EpgService {
         return _programs[foundId];
       }
 
-      // 尝试用 channelId 作为名称查找
-      if (channelId != null && channelId.isNotEmpty) {
+      // 尝试用 channelId 作为名称查找（同样跳过纯数字 id，避免跨频道串扰）
+      if (channelId != null &&
+          channelId.isNotEmpty &&
+          !EpgChannelMatcher.isPureNumericId(channelId)) {
         final normalizedId = _normalizeName(channelId);
         foundId = _findNameIndexId(normalizedId);
         if (foundId == null) {

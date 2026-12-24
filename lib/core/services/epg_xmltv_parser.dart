@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:xml/xml.dart';
 
 import 'epg_program.dart';
+import '../utils/epg_channel_matcher.dart';
 
 /// CCTV*K 通道（如 CCTV4K/CCTV8K）的 K 哨兵：规范化期间用它暂代 K，
 /// 避免被分辨率后缀剥离逻辑误删，最终再还原为 K。
@@ -36,6 +37,9 @@ Map<String, dynamic> parseXmlTvInBackground(Map<String, dynamic> data) {
     final channelNames = <String, String>{};
     final nameIndex = <String, List<String>>{};
 
+    // 频道 id 与 display-name 的配对，供第二轮补次级别名键使用。
+    final channelEntries = <MapEntry<String, String>>[];
+
     // 解析频道
     for (final channel in tv.findElements('channel')) {
       final id = channel.getAttribute('id');
@@ -56,12 +60,28 @@ Map<String, dynamic> parseXmlTvInBackground(Map<String, dynamic> data) {
 
       if (displayName != null) {
         channelNames[normId] = displayName;
-        // 同一显示名可能对应多个频道 id，全部加入候选列表
-        final nameKey = normalizeChannelName(displayName);
-        nameIndex.putIfAbsent(nameKey, () => <String>[]).add(normId);
+        channelEntries.add(MapEntry(normId, displayName));
+
+        // 主键用频道匹配器的严格归一化（繁体转简体、剔括号噪音、央视/卫视别名、
+        // 中文数字转阿拉伯数字等），与查询侧的 buildLookupCandidates 同一套规则。
+        final nameKey = EpgChannelMatcher.normalizeStrict(displayName);
+        if (nameKey.isNotEmpty) {
+          // 同一显示名可能对应多个频道 id，全部加入候选列表
+          nameIndex.putIfAbsent(nameKey, () => <String>[]).add(normId);
+        }
         if (nameKey != normId) {
           nameIndex.putIfAbsent(normId, () => <String>[]).add(normId);
         }
+      }
+    }
+
+    // 次级别名键必须在所有主键写入之后再补，否则别名会抢占后来频道的精确主键。
+    // 例：EPG 侧是「纬来体育台」，播放列表问「纬来体育」；EPG 侧是「iHOT爱体育」，
+    // 播放列表问「爱体育」。putIfAbsent 保证已有的主键永远不会被别名覆盖。
+    for (final entry in channelEntries) {
+      for (final alias
+          in EpgChannelMatcher.buildSecondaryIndexKeys(entry.value)) {
+        nameIndex.putIfAbsent(alias, () => <String>[]).add(entry.key);
       }
     }
 
