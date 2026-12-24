@@ -74,16 +74,18 @@ dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")
     
     // Media3 ExoPlayer for native video playback
-    implementation("androidx.media3:media3-exoplayer:1.2.1")
-    implementation("androidx.media3:media3-exoplayer-hls:1.2.1")
-    implementation("androidx.media3:media3-exoplayer-dash:1.2.1")
+    val media3Version = "1.11.2"
+    implementation("androidx.media3:media3-exoplayer:$media3Version")
+    implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
+    implementation("androidx.media3:media3-exoplayer-dash:$media3Version")
     // RTSP 源支持（原生播放路径），用于给不可达主机加上有界连接超时
-    implementation("androidx.media3:media3-exoplayer-rtsp:1.2.1")
-    implementation("androidx.media3:media3-ui:1.2.1")
-    implementation("androidx.media3:media3-session:1.2.1")
+    implementation("androidx.media3:media3-exoplayer-rtsp:$media3Version")
+    implementation("androidx.media3:media3-ui:$media3Version")
+    implementation("androidx.media3:media3-session:$media3Version")
     
     // Jellyfin FFmpeg decoder for MP2/AC3/EAC3/DTS audio support
-    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.2.1+1")
+    // 上游最新的 FFmpeg 解码扩展只到 1.9.0+1，与主干 media3 存在版本差，但 Decoder 接口保持兼容
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
     
     // AndroidX for TV
     implementation("androidx.leanback:leanback:1.0.0")
