@@ -560,6 +560,14 @@ import 'settings_sections_misc.dart';
           onTap: () => checkForUpdates(context),
         ),
         buildDivider(),
+        buildSelectTile(
+          context,
+          title: '更新源代理',
+          subtitle: githubProxyLabel(settings.githubProxy),
+          icon: Icons.cloud_download_rounded,
+          onTap: () => showGithubProxyDialog(context, settings),
+        ),
+        buildDivider(),
         buildInfoTile(
           context,
           title: AppStrings.of(context)?.platform ?? 'Platform',

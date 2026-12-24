@@ -4,6 +4,7 @@ import '../../../core/services/service_locator.dart';
 import '../../../core/services/log_service.dart';
 import '../../../core/services/logo_cache_service.dart';
 import '../../../core/services/local_server_service.dart';
+import '../../../core/constants/github_proxy_presets.dart';
 
 class SettingsProvider extends ChangeNotifier {
   // Keys for SharedPreferences
@@ -30,6 +31,7 @@ class SettingsProvider extends ChangeNotifier {
   static const String _keyParentalControl = 'parental_control';
   static const String _keyParentalPin = 'parental_pin';
   static const String _keyAutoPlay = 'auto_play';
+  static const String _keyGithubProxy = 'github_proxy';
   static const String _keyRememberLastChannel = 'remember_last_channel';
   static const String _keyLastChannelId = 'last_channel_id';
   static const String _keyLocale = 'locale';
@@ -105,6 +107,8 @@ class SettingsProvider extends ChangeNotifier {
   bool _parentalControl = false;
   String? _parentalPin;
   bool _autoPlay = false;
+  /// 更新检查/下载使用的 GitHub 镜像前缀（空串表示直连）
+  String _githubProxy = GithubProxyPresets.defaultProxy;
   bool _rememberLastChannel = true;
   int? _lastChannelId;
   Locale? _locale;
@@ -163,6 +167,7 @@ class SettingsProvider extends ChangeNotifier {
   String? get epgUrl => _epgUrl;
   bool get parentalControl => _parentalControl;
   bool get autoPlay => _autoPlay;
+  String get githubProxy => _githubProxy;
   bool get rememberLastChannel => _rememberLastChannel;
   int? get lastChannelId => _lastChannelId;
   Locale? get locale => _locale;
@@ -241,6 +246,8 @@ class SettingsProvider extends ChangeNotifier {
     _parentalControl = prefs.getBool(_keyParentalControl) ?? false;
     _parentalPin = prefs.getString(_keyParentalPin);
     _autoPlay = prefs.getBool(_keyAutoPlay) ?? false;
+    _githubProxy = GithubProxyPresets.normalizeProxy(
+        prefs.getString(_keyGithubProxy) ?? GithubProxyPresets.defaultProxy);
     _rememberLastChannel = prefs.getBool(_keyRememberLastChannel) ?? true;
     _lastChannelId = prefs.getInt(_keyLastChannelId);
 
@@ -420,6 +427,7 @@ class SettingsProvider extends ChangeNotifier {
       await prefs.setString(_keyParentalPin, _parentalPin!);
     }
     await prefs.setBool(_keyAutoPlay, _autoPlay);
+    await prefs.setString(_keyGithubProxy, _githubProxy);
     await prefs.setBool(_keyRememberLastChannel, _rememberLastChannel);
     if (_lastChannelId != null) {
       await prefs.setInt(_keyLastChannelId, _lastChannelId!);
@@ -581,6 +589,13 @@ class SettingsProvider extends ChangeNotifier {
 
   Future<void> setAutoPlay(bool enabled) async {
     _autoPlay = enabled;
+    await _saveSettings();
+    notifyListeners();
+  }
+
+  /// 设置更新检查使用的 GitHub 镜像前缀（空串=直连）。
+  Future<void> setGithubProxy(String proxy) async {
+    _githubProxy = GithubProxyPresets.normalizeProxy(proxy);
     await _saveSettings();
     notifyListeners();
   }
@@ -1001,6 +1016,7 @@ class SettingsProvider extends ChangeNotifier {
     _parentalControl = false;
     _parentalPin = null;
     _autoPlay = false;
+    _githubProxy = GithubProxyPresets.defaultProxy;
     _rememberLastChannel = true;
     _volumeNormalization = false;
     _volumeBoost = 0;

@@ -5,6 +5,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:version/version.dart';
 import 'package:path_provider/path_provider.dart';
+import '../constants/github_proxy_presets.dart';
 import '../models/app_update.dart';
 import 'service_locator.dart';
 
@@ -13,7 +14,10 @@ class UpdateService {
   // static const String _versionJsonUrl = 'https://KLGIT886.github.io/FlutterIPTV/version.json';
   // static const String _githubReleasesUrl = 'https://github.com/KLGIT886/FlutterIPTV/releases';
 
-  static const String _versionJsonUrl = 'https://hk.gh-proxy.org/https://raw.githubusercontent.com/KLGIT886/FlutterIPTV/main/docs/version.json';
+  /// 规范的版本清单地址（不含镜像前缀）。请求时按用户配置的镜像套上前缀，
+  /// 并在失败时依次降级到其它镜像与直连，避免单个代理挂掉就检查不到更新。
+  static const String _canonicalVersionJsonUrl =
+      'https://raw.githubusercontent.com/KLGIT886/FlutterIPTV/main/docs/version.json';
   static const String _githubReleasesUrl = 'https://github.com/KLGIT886/FlutterIPTV/releases';
 
   // 检查更新的间隔时间（小时）
@@ -75,26 +79,37 @@ class UpdateService {
     }
   }
 
-  /// 从 GitHub Pages 获取最新发布信息
+  /// 从 GitHub raw 拉取最新发布信息（依次尝试配置的镜像、其它镜像与直连）
   Future<AppUpdate?> _fetchLatestRelease() async {
     try {
       final userAgent = ServiceLocator.settings?.userAgent ?? 'Wget/1.21.3';
-      ServiceLocator.log.d('UPDATE: 检查更新 User-Agent: $userAgent');
-      
-      final response = await http.get(
-        Uri.parse(_versionJsonUrl),
-        headers: {
-          'User-Agent': userAgent,
-          'Cache-Control': 'no-cache',
-        },
-      ).timeout(const Duration(seconds: 10));
+      final candidates = GithubProxyPresets.buildCandidateUris(
+        _canonicalVersionJsonUrl,
+        preferredProxy: ServiceLocator.settings?.githubProxy,
+      );
+      ServiceLocator.log.d(
+          'UPDATE: 检查更新 User-Agent: $userAgent, 候选地址 ${candidates.length} 个');
 
-      if (response.statusCode == 200) {
-        final Map<String, dynamic> data = json.decode(response.body);
-        // 使用异步方法获取正确的下载链接
-        return await AppUpdate.fromVersionJsonAsync(data);
-      } else {
-        ServiceLocator.log.d('UPDATE: 获取版本信息失败，状态码: ${response.statusCode}');
+      for (final uri in candidates) {
+        try {
+          final response = await http.get(
+            uri,
+            headers: {
+              'User-Agent': userAgent,
+              'Cache-Control': 'no-cache',
+            },
+          ).timeout(const Duration(seconds: 10));
+
+          if (response.statusCode == 200) {
+            final Map<String, dynamic> data = json.decode(response.body);
+            ServiceLocator.log.d('UPDATE: 版本信息来自: $uri');
+            return await AppUpdate.fromVersionJsonAsync(data);
+          }
+          ServiceLocator.log.d(
+              'UPDATE: 获取版本信息失败，状态码: ${response.statusCode}, 地址: $uri');
+        } catch (e) {
+          ServiceLocator.log.d('UPDATE: 该地址获取失败: $uri -> $e');
+        }
       }
     } catch (e) {
       ServiceLocator.log.d('UPDATE: 获取发布信息时发生错误: $e');

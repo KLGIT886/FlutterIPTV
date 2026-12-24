@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/theme/app_theme.dart';
+import '../../../core/constants/github_proxy_presets.dart';
 import '../../../core/i18n/app_strings.dart';
 import '../../../core/services/service_locator.dart';
 import '../widgets/settings_dialog_helpers.dart';
@@ -510,6 +511,53 @@ void showLogLevelDialog(BuildContext context, SettingsProvider settings) {
 
 void checkForUpdates(BuildContext context) {
   ServiceLocator.updateManager.manualCheckForUpdate(context);
+}
+
+/// 当前更新源代理的显示名。
+String githubProxyLabel(String proxy) {
+  final preset = GithubProxyPresets.findPresetByUrl(proxy);
+  if (preset != null) return preset.labelZh;
+  final normalized = GithubProxyPresets.normalizeProxy(proxy);
+  return normalized.isEmpty ? '直连 GitHub' : normalized;
+}
+
+/// 选择更新检查/下载使用的 GitHub 镜像。
+///
+/// 国内直连 raw.githubusercontent.com 经常超时，选一个可用镜像可显著提升
+/// 检查更新与下载安装包的成功率；应用内会按顺序自动回退，选错也不会卡死。
+void showGithubProxyDialog(BuildContext context, SettingsProvider settings) {
+  showDialog(
+    context: context,
+    builder: (dialogContext) {
+      return SimpleDialog(
+        backgroundColor: AppTheme.getSurfaceColor(context),
+        title: Text(
+          '更新源代理',
+          style: TextStyle(color: AppTheme.getTextPrimary(context)),
+        ),
+        children: [
+          for (final preset in GithubProxyPresets.presets)
+            ListTile(
+              title: Text(
+                preset.labelZh,
+                style: TextStyle(color: AppTheme.getTextPrimary(context)),
+              ),
+              trailing: GithubProxyPresets.normalizeProxy(settings.githubProxy) ==
+                      preset.url
+                  ? Icon(Icons.check_rounded,
+                      color: AppTheme.getPrimaryColor(context))
+                  : null,
+              onTap: () async {
+                await settings.setGithubProxy(preset.url);
+                if (dialogContext.mounted) {
+                  Navigator.of(dialogContext).pop();
+                }
+              },
+            ),
+        ],
+      );
+    },
+  );
 }
 
 void showScreenPositionDialog(BuildContext context, SettingsProvider settings) {
