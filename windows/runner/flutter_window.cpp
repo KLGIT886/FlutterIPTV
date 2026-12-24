@@ -27,6 +27,18 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
+  window_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "com.flutteriptv/window",
+          &flutter::StandardMethodCodec::GetInstance());
+  window_channel_->SetMethodCallHandler([this](const auto& call, auto result) {
+    if (call.method_name() == "getProcessAudioPeak") {
+      result->Success(flutter::EncodableValue(audio_meter_.GetPeakLevel()));
+      return;
+    }
+    result->NotImplemented();
+  });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });
@@ -40,6 +52,11 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  // Release COM interfaces while COM is still initialized (main.cpp owns the
+  // CoInitializeEx / CoUninitialize pair around the message loop).
+  audio_meter_.Reset();
+  window_channel_.reset();
+
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
